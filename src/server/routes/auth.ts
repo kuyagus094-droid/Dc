@@ -1,0 +1,81 @@
+import { Router } from 'express';
+import {
+  changeOwnerPassword,
+  extractBearerToken,
+  getAuthStatus,
+  requireAuth,
+  revokeOtherSessions,
+  revokeSessionToken,
+  setupInitialPassword,
+  validateSessionToken,
+  verifyOwnerLogin,
+} from '../middleware/auth.ts';
+import { isNonEmptyString } from '../middleware/validation.ts';
+
+const router = Router();
+
+router.get('/status', (req, res) => {
+  const status = getAuthStatus();
+  const token = extractBearerToken(req.headers.authorization);
+  const authenticated = validateSessionToken(token);
+  res.json({
+    ...status,
+    authenticated,
+  });
+});
+
+router.post('/setup', (req, res) => {
+  const { password } = req.body || {};
+  if (!isNonEmptyString(password, 128)) {
+    res.status(400).json({ error: 'A valid password (minimum 8 characters) is required.' });
+    return;
+  }
+  const result = setupInitialPassword(password);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ token: result.token });
+});
+
+router.post('/login', (req, res) => {
+  const { password } = req.body || {};
+  if (!isNonEmptyString(password, 128)) {
+    res.status(400).json({ error: 'Password is required.' });
+    return;
+  }
+  const result = verifyOwnerLogin(password);
+  if (!result.ok) {
+    res.status(401).json({ error: result.error });
+    return;
+  }
+  res.json({ token: result.token });
+});
+
+router.post('/change-password', requireAuth, (req, res) => {
+  const { currentPassword, newPassword } = req.body || {};
+  if (!isNonEmptyString(currentPassword, 128) || !isNonEmptyString(newPassword, 128)) {
+    res.status(400).json({ error: 'Both current and new passcodes are required.' });
+    return;
+  }
+  const result = changeOwnerPassword(currentPassword, newPassword);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error });
+    return;
+  }
+  res.json({ ok: true });
+});
+
+router.post('/revoke-sessions', requireAuth, (req, res) => {
+  const token = extractBearerToken(req.headers.authorization);
+  const revoked = revokeOtherSessions(token);
+  res.json({ ok: true, revoked });
+});
+
+router.post('/logout', requireAuth, (req, res) => {
+  const token = extractBearerToken(req.headers.authorization);
+  revokeSessionToken(token);
+  res.json({ ok: true });
+});
+
+export default router;

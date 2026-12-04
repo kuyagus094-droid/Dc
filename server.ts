@@ -1,0 +1,135 @@
+import 'dotenv/config';
+import http from 'http';
+import path from 'path';
+import express from 'express';
+import rateLimit from 'express-rate-limit';
+import helmet from 'helmet';
+import { Server as SocketIOServer } from 'socket.io';
+import { initializeDatabase } from './src/server/config/database.ts';
+import { loadCommands } from './src/server/bot/loader.ts';
+import { attachLifecycleSocket, getBotStatus } from './src/server/bot/lifecycle.ts';
+import { validateSessionToken } from './src/server/middleware/auth.ts';
+import { isNonEmptyString } from './src/server/middleware/validation.ts';
+import { generateAIReply } from './src/server/services/aiService.ts';
+import { attachLogSocket, logActivity } from './src/server/services/logService.ts';
+import authRoutes from './src/server/routes/auth.ts';
+import botRoutes from './src/server/routes/bot.ts';
+import commandRoutes from './src/server/routes/commands.ts';
+import aiRoutes from './src/server/routes/ai.ts';
+import logRoutes from './src/server/routes/logs.ts';
+
+async function bootstrap() {
+  initializeDatabase();
+  await loadCommands();
+
+  const app = express();
+  app.set('trust proxy', 1);
+
+  app.use(
+    helmet({
+      contentSecurityPolicy: false,
+      crossOriginEmbedderPolicy: false,
+      frameguard: false,
+    })
+  );
+
+  app.use(express.json({ limit: '1mb' }));
+
+  const authLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 30,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { error: 'Too many authentication attempts. Please wait a minute.' },
+  });
+
+  const apiLimiter = rateLimit({
+    windowMs: 60 * 1000,
+    max: 240,
+    standardHeaders: true,
+    legacyHeaders: false,
+  });
+
+  app.use('/api/auth', authLimiter, authRoutes);
+  app.use('/api/bot', apiLimiter, botRoutes);
+  app.use('/api/commands', apiLimiter, commandRoutes);
+  app.use('/api/ai', apiLimiter, aiRoutes);
+  app.use('/api/logs', apiLimiter, logRoutes);
+
+  app.get('/api/health', (_req, res) => {
+    res.json({ ok: true, service: 'sacred-discord-ai-platform' });
+  });
+
+  const server = http.createServer(app);
+
+  const io = new SocketIOServer(server, {
+    path: '/socket.io',
+    cors: {
+      origin: false,
+    },
+  });
+
+  io.use((socket, next) => {
+    const token = typeof socket.handshake.auth?.token === 'string' ? socket.handshake.auth.token : '';
+    if (!validateSessionToken(token)) {
+      next(new Error('Unauthorized'));
+      return;
+    }
+    next();
+  });
+
+  io.on('connection', (socket) => {
+    socket.join('authenticated');
+    socket.emit('bot:status', getBotStatus());
+
+    socket.on('chat:send', async (payload: { conversationId?: string; prompt?: string; provider?: string }, ack) => {
+      try {
+        if (!payload || !isNonEmptyString(payload.prompt, 12000)) {
+          if (typeof ack === 'function') ack({ error: 'Prompt is required.' });
+          return;
+        }
+        socket.emit('chat:typing', { conversationId: payload.conversationId || null, typing: true });
+        const result = await generateAIReply({
+          conversationId: typeof payload.conversationId === 'string' ? payload.conversationId : undefined,
+          source: 'web',
+          prompt: payload.prompt.trim(),
+          providerOverride: typeof payload.provider === 'string' && payload.provider.trim() ? payload.provider.trim() : undefined,
+        });
+        socket.emit('chat:typing', { conversationId: result.conversationId, typing: false });
+        if (typeof ack === 'function') ack({ ok: true, result });
+      } catch (err) {
+        socket.emit('chat:typing', { conversationId: payload?.conversationId || null, typing: false });
+        const msg = err instanceof Error ? err.message : 'AI request failed.';
+        if (typeof ack === 'function') ack({ error: msg });
+      }
+    });
+  });
+
+  attachLogSocket(io);
+  attachLifecycleSocket(io);
+
+  if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
+    const vite = await createViteServer({
+      server: { middlewareMode: true },
+      appType: 'spa',
+    });
+    app.use(vite.middlewares);
+  } else {
+    const distDir = path.resolve(process.cwd(), 'dist');
+    app.use(express.static(distDir));
+    app.get('*', (_req, res) => {
+      res.sendFile(path.join(distDir, 'index.html'));
+    });
+  }
+
+  const port = Number(process.env.PORT) || 3000;
+  server.listen(port, '0.0.0.0', () => {
+    logActivity('info', 'system', `Sacred Discord AI Platform listening on port ${port}`);
+  });
+}
+
+bootstrap().catch((err) => {
+  console.error('Fatal server startup error:', err);
+  process.exit(1);
+});

@@ -1,0 +1,6 @@
+{
+  "name": "Sacred Discord AI Platform",
+  "description": "Discord AI bot management platform with a Messenger-inspired real-time dashboard, modular commands, multi-provider AI configuration, and live activity monitoring.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
