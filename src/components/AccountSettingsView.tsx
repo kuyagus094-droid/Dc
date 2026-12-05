@@ -1,6 +1,16 @@
-import React, { useState } from 'react';
-import { AlertTriangle, Database, KeyRound, LogOut, Moon, RotateCcw, ShieldCheck, Sun, UserCheck } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { AlertTriangle, Database, KeyRound, LogOut, Moon, RefreshCw, RotateCcw, ShieldCheck, Sun, UserCheck } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+
+interface DbSyncStatus {
+  mode: 'postgresql' | 'sqlite';
+  connected: boolean;
+  host: string;
+  lastSyncedAt: string | null;
+  lastError: string | null;
+  lastByteSize: number;
+  pendingSync: boolean;
+}
 
 interface AccountSettingsViewProps {
   token: string;
@@ -27,9 +37,17 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [saving, setSaving] = useState(false);
   const [revoking, setRevoking] = useState(false);
   const [resettingDb, setResettingDb] = useState(false);
+  const [syncingDb, setSyncingDb] = useState(false);
+  const [dbStatus, setDbStatus] = useState<DbSyncStatus | null>(null);
   const [confirmResetDb, setConfirmResetDb] = useState(false);
   const [includePanelsAndRewards, setIncludePanelsAndRewards] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
+
+  useEffect(() => {
+    apiRequest<DbSyncStatus>('/api/auth/db-status', { token, onUnauthorized })
+      .then((st) => setDbStatus(st))
+      .catch(() => {});
+  }, [token]);
 
   const handleChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -129,6 +147,24 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to reset database.' });
     } finally {
       setResettingDb(false);
+    }
+  };
+
+  const handleSyncNow = async () => {
+    setSyncingDb(true);
+    setFeedback(null);
+    try {
+      const res = await apiRequest<{ ok: boolean; status: DbSyncStatus }>('/api/auth/sync-db', {
+        method: 'POST',
+        token,
+        onUnauthorized,
+      });
+      setDbStatus(res.status);
+      setFeedback({ type: 'success', text: 'Database synced to PostgreSQL successfully.' });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to sync to PostgreSQL.' });
+    } finally {
+      setSyncingDb(false);
     }
   };
 
@@ -294,9 +330,31 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
 
       {/* Database Maintenance / Reset */}
       <section className="bg-white dark:bg-[#14161A] border border-red-200/80 dark:border-red-900/40 rounded-2xl p-5 sm:p-6 space-y-4">
-        <div className="flex items-center gap-2 pb-3 border-b border-zinc-100 dark:border-white/[0.06]">
-          <Database className="w-4 h-4 text-red-500" />
-          <h3 className="font-display font-semibold text-base">Database Maintenance</h3>
+        <div className="flex flex-wrap items-center justify-between gap-2 pb-3 border-b border-zinc-100 dark:border-white/[0.06]">
+          <div className="flex items-center gap-2">
+            <Database className="w-4 h-4 text-red-500" />
+            <h3 className="font-display font-semibold text-base">Database Maintenance</h3>
+          </div>
+          {dbStatus && (
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-zinc-500 dark:text-zinc-400">
+                {dbStatus.mode === 'postgresql'
+                  ? `PostgreSQL · ${dbStatus.connected ? 'Synced' : 'Reconnecting'}`
+                  : 'Local Storage (set DATABASE_URL for PostgreSQL)'}
+              </span>
+              {dbStatus.mode === 'postgresql' && (
+                <button
+                  type="button"
+                  onClick={handleSyncNow}
+                  disabled={syncingDb}
+                  className="px-2.5 py-1 rounded-lg border border-zinc-200 dark:border-white/[0.1] hover:bg-zinc-50 dark:hover:bg-white/[0.04] inline-flex items-center gap-1 font-medium cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${syncingDb ? 'animate-spin' : ''}`} />
+                  <span>{syncingDb ? 'Syncing...' : 'Sync Now'}</span>
+                </button>
+              )}
+            </div>
+          )}
         </div>
 
         <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">

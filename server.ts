@@ -5,7 +5,7 @@ import express from 'express';
 import rateLimit from 'express-rate-limit';
 import helmet from 'helmet';
 import { Server as SocketIOServer } from 'socket.io';
-import { initializeDatabase } from './src/server/config/database.ts';
+import { closeDatabaseGracefully, initializeDatabase } from './src/server/config/database.ts';
 import { loadCommands } from './src/server/bot/loader.ts';
 import { attachLifecycleSocket, getBotStatus } from './src/server/bot/lifecycle.ts';
 import { validateSessionToken } from './src/server/middleware/auth.ts';
@@ -23,7 +23,7 @@ import moderationRoutes from './src/server/routes/moderation.ts';
 import communityRoutes from './src/server/routes/community.ts';
 
 async function bootstrap() {
-  initializeDatabase();
+  await initializeDatabase();
   await loadCommands();
   startGiveawayScheduler(() => botRuntime.client);
 
@@ -161,6 +161,23 @@ async function bootstrap() {
   server.listen(port, '0.0.0.0', () => {
     logActivity('info', 'system', `Sacred Discord AI Platform listening on port ${port}`);
   });
+
+  let shuttingDown = false;
+  const shutdown = async (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`[Server] Received ${signal}. Flushing database and closing connections...`);
+    try {
+      await closeDatabaseGracefully();
+    } catch (err) {
+      console.error('[Server] Error during database shutdown:', err);
+    }
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 5000).unref();
+  };
+
+  process.once('SIGTERM', () => void shutdown('SIGTERM'));
+  process.once('SIGINT', () => void shutdown('SIGINT'));
 }
 
 bootstrap().catch((err) => {

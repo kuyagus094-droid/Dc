@@ -11,7 +11,11 @@ import {
   verifyOwnerLogin,
 } from '../middleware/auth.ts';
 import { isNonEmptyString } from '../middleware/validation.ts';
-import { resetDatabaseData } from '../config/database.ts';
+import {
+  flushDatabaseToPostgres,
+  getDatabaseSyncStatus,
+  resetDatabaseData,
+} from '../config/database.ts';
 
 const router = Router();
 
@@ -73,11 +77,28 @@ router.post('/revoke-sessions', requireAuth, (req, res) => {
   res.json({ ok: true, revoked });
 });
 
-router.post('/reset-db', requireAuth, (req, res) => {
+router.get('/db-status', requireAuth, (_req, res) => {
+  res.json(getDatabaseSyncStatus());
+});
+
+router.post('/sync-db', requireAuth, async (_req, res) => {
+  const result = await flushDatabaseToPostgres(true);
+  if (!result.ok) {
+    res.status(400).json({ error: result.error || 'Sync failed.', status: getDatabaseSyncStatus() });
+    return;
+  }
+  res.json({ ...result, status: getDatabaseSyncStatus() });
+});
+
+router.post('/reset-db', requireAuth, async (req, res) => {
   const includePanelsAndRewards = Boolean(req.body?.includePanelsAndRewards);
   try {
     const cleared = resetDatabaseData({ includePanelsAndRewards });
-    res.json({ ok: true, cleared });
+    const syncStatus = getDatabaseSyncStatus();
+    if (syncStatus.mode === 'postgresql') {
+      await flushDatabaseToPostgres(true);
+    }
+    res.json({ ok: true, cleared, dbStatus: getDatabaseSyncStatus() });
   } catch (err) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Failed to reset database.',

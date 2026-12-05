@@ -1,6 +1,17 @@
 import fs from 'fs';
 import path from 'path';
 import Database from 'better-sqlite3';
+import {
+  closePostgresPool,
+  flushDatabaseToPostgres,
+  getDatabaseSyncStatus,
+  initPostgresAndFetchSnapshot,
+  isPostgresConfigured,
+  registerSnapshotSerializer,
+  schedulePostgresSync,
+} from './pgSync.ts';
+
+export { flushDatabaseToPostgres, getDatabaseSyncStatus };
 
 const DATA_DIR = path.resolve(process.cwd(), 'data');
 if (!fs.existsSync(DATA_DIR)) {
@@ -8,13 +19,117 @@ if (!fs.existsSync(DATA_DIR)) {
 }
 
 const DB_PATH = path.join(DATA_DIR, 'sacred.db');
+const MUTATING_SQL_RE = /^\s*(INSERT|UPDATE|DELETE|REPLACE|CREATE|ALTER|DROP|VACUUM)\b/i;
 
-export const db = new Database(DB_PATH);
-db.pragma('journal_mode = WAL');
-db.pragma('foreign_keys = ON');
+function openLocalSqlite(): Database.Database {
+  const instance = new Database(DB_PATH);
+  instance.pragma('journal_mode = WAL');
+  instance.pragma('foreign_keys = ON');
+  return instance;
+}
 
-export function initializeDatabase(): void {
-  db.exec(`
+let activeDb: Database.Database = openLocalSqlite();
+let syncTrackingEnabled = false;
+
+function removeSqliteSidecars(): void {
+  for (const suffix of ['-wal', '-shm']) {
+    const p = `${DB_PATH}${suffix}`;
+    if (fs.existsSync(p)) {
+      try {
+        fs.unlinkSync(p);
+      } catch {
+        // ignore cleanup errors
+      }
+    }
+  }
+}
+
+export const db: Database.Database = new Proxy({} as Database.Database, {
+  get(_target, prop) {
+    if (prop === 'prepare') {
+      return (sql: string) => {
+        const stmt = activeDb.prepare(sql);
+        if (!MUTATING_SQL_RE.test(sql)) {
+          return stmt;
+        }
+        const origRun = stmt.run.bind(stmt);
+        stmt.run = ((...args: unknown[]) => {
+          const result = origRun(...args);
+          if (syncTrackingEnabled && result.changes > 0) {
+            schedulePostgresSync();
+          }
+          return result;
+        }) as typeof stmt.run;
+        return stmt;
+      };
+    }
+
+    if (prop === 'exec') {
+      return (sql: string) => {
+        const res = activeDb.exec(sql);
+        if (syncTrackingEnabled && MUTATING_SQL_RE.test(sql)) {
+          schedulePostgresSync();
+        }
+        return res;
+      };
+    }
+
+    if (prop === 'transaction') {
+      return <F extends (...args: never[]) => unknown>(fn: F) => {
+        const wrapped = activeDb.transaction(fn);
+        const invoke = (...args: Parameters<F>): ReturnType<F> => {
+          const result = (wrapped as unknown as (...a: Parameters<F>) => ReturnType<F>)(...args);
+          if (syncTrackingEnabled) {
+            schedulePostgresSync();
+          }
+          return result;
+        };
+        return Object.assign(invoke, {
+          default: invoke,
+          deferred: invoke,
+          immediate: invoke,
+          exclusive: invoke,
+        }) as unknown as typeof wrapped;
+      };
+    }
+
+    const value = Reflect.get(activeDb, prop, activeDb);
+    return typeof value === 'function' ? value.bind(activeDb) : value;
+  },
+});
+
+export async function closeDatabaseGracefully(): Promise<void> {
+  syncTrackingEnabled = false;
+  await closePostgresPool();
+  try {
+    activeDb.close();
+  } catch {
+    // ignore close error
+  }
+}
+
+export async function initializeDatabase(): Promise<void> {
+  let restoredFromPg = false;
+  if (isPostgresConfigured()) {
+    const snapshot = await initPostgresAndFetchSnapshot();
+    if (snapshot && snapshot.byteLength > 0) {
+      try {
+        activeDb.close();
+      } catch {
+        // ignore
+      }
+      removeSqliteSidecars();
+      const tmpPath = `${DB_PATH}.pg-restore.tmp`;
+      fs.writeFileSync(tmpPath, snapshot, { mode: 0o600 });
+      fs.renameSync(tmpPath, DB_PATH);
+      activeDb = openLocalSqlite();
+      restoredFromPg = true;
+    }
+  }
+
+  registerSnapshotSerializer(() => activeDb.serialize());
+
+  activeDb.exec(`
     CREATE TABLE IF NOT EXISTS auth_config (
       id INTEGER PRIMARY KEY CHECK (id = 1),
       password_hash TEXT NOT NULL,
@@ -519,6 +634,12 @@ export function initializeDatabase(): void {
 
   // Purge expired sessions on boot
   db.prepare(`DELETE FROM sessions WHERE datetime(expires_at) <= datetime('now')`).run();
+
+  syncTrackingEnabled = true;
+
+  if (isPostgresConfigured() && !restoredFromPg) {
+    await flushDatabaseToPostgres(true);
+  }
 }
 
 export interface ResetDatabaseOptions {
