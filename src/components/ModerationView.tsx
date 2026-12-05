@@ -87,7 +87,7 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
   const [newWordInput, setNewWordInput] = useState('');
 
   const [nsfwImageEnabled, setNsfwImageEnabled] = useState(true);
-  const [nsfwAction, setNsfwAction] = useState<'ban' | 'timeout' | 'delete'>('ban');
+  const [nsfwAction, setNsfwAction] = useState<'ban' | 'mute_then_ban' | 'timeout' | 'delete'>('mute_then_ban');
   const [modLogChannelId, setModLogChannelId] = useState('');
   const [rulesTitle, setRulesTitle] = useState('STRICT SERVER RULES & SACRED AI GUARD');
   const [rulesDescription, setRulesDescription] = useState('');
@@ -108,6 +108,7 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
     reason: string;
   } | null>(null);
 
+  const [testImageUrl, setTestImageUrl] = useState('');
   const [testImagePreview, setTestImagePreview] = useState('');
   const [testImageMime, setTestImageMime] = useState('image/jpeg');
   const [testingImage, setTestingImage] = useState(false);
@@ -373,7 +374,7 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
   };
 
   const handleTestImage = async () => {
-    if (!testImagePreview) return;
+    if (!testImageUrl.trim() && !testImagePreview) return;
     setTestingImage(true);
     setImageResult(null);
     setFeedback(null);
@@ -388,7 +389,9 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
       }>('/api/moderation/test-image', {
         method: 'POST',
         token,
-        body: { imageBase64: testImagePreview, mimeType: testImageMime },
+        body: testImageUrl.trim()
+          ? { imageUrl: testImageUrl.trim() }
+          : { imageBase64: testImagePreview, mimeType: testImageMime },
         onUnauthorized,
       });
       setImageResult(res);
@@ -617,7 +620,7 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
             <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-4 border-b border-zinc-100 dark:border-white/[0.06]">
               <div>
                 <h2 className="font-display font-bold text-base sm:text-lg">
-                  Bawal Magmura &amp; 3-Warning Mute Escalation
+                  No-Profanity Filter &amp; 3-Warning Mute Escalation
                 </h2>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Deletes profanity automatically, issues 3 warnings, mutes 2 minutes at 3/3 warnings, and escalates repeat offenses to 5 minutes.
@@ -686,7 +689,7 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
                   onChange={(e) => setProfanityEnabled(e.target.checked)}
                   className="w-4 h-4 accent-[#5865F2]"
                 />
-                <span>Enable Bawal Magmura Filter</span>
+                <span>Enable Profanity Filter</span>
               </label>
 
               <label className="inline-flex items-center gap-2.5 cursor-pointer select-none text-sm py-1">
@@ -714,7 +717,7 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
             <div className="pt-2 space-y-3 border-t border-zinc-100 dark:border-white/[0.06]">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                  Banned Words / Mura List ({bannedWords.length} terms)
+                  Banned Words List ({bannedWords.length} terms)
                 </label>
                 <button
                   type="button"
@@ -797,10 +800,13 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
                 </label>
                 <select
                   value={nsfwAction}
-                  onChange={(e) => setNsfwAction(e.target.value as 'ban' | 'timeout' | 'delete')}
+                  onChange={(e) => setNsfwAction(e.target.value as 'ban' | 'mute_then_ban' | 'timeout' | 'delete')}
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
                 >
-                  <option value="ban">Delete Message + Ban User Immediately (Recommended)</option>
+                  <option value="mute_then_ban">
+                    Delete + Mute {firstMuteMinutes}m (1st Attempt) → Ban (2nd Attempt)
+                  </option>
+                  <option value="ban">Delete Message + Ban User Immediately</option>
                   <option value="timeout">Delete Message + Mute ({repeatMuteMinutes} Minutes)</option>
                   <option value="delete">Delete Message Only</option>
                 </select>
@@ -1142,9 +1148,9 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
           {/* Profanity Filter Tester */}
           <div className="bg-white dark:bg-[#14161A] border border-zinc-200/80 dark:border-white/[0.06] rounded-2xl p-4 sm:p-6 flex flex-col space-y-4">
             <div>
-              <h3 className="font-display font-bold text-base">Test Bawal Magmura Filter</h3>
+              <h3 className="font-display font-bold text-base">Test Profanity Filter</h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                Verify how the filter handles Filipino, Bisaya, English, and obfuscated phrases before enforcing in Discord.
+                Verify how the filter handles English, Filipino, Bisaya, and obfuscated phrases before enforcing in Discord.
               </p>
             </div>
 
@@ -1152,12 +1158,12 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
               rows={3}
               value={testText}
               onChange={(e) => setTestText(e.target.value)}
-              placeholder="Type a test message (e.g. boang ka, y4w4, putangina, or Magandang umaga po)"
+              placeholder="Type a test message (e.g. badword, f*ck, putangina, or Good morning!)"
               className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
             />
 
             <div className="flex flex-wrap items-center gap-1.5">
-              {['boang ka', 'yawaaa', 'p*tangina mo', 'inamo', 'Magandang araw!'].map((sample) => (
+              {['boang ka', 'yawaaa', 'p*tangina mo', 'f*ck you', 'Good morning!'].map((sample) => (
                 <button
                   key={sample}
                   type="button"
@@ -1227,18 +1233,38 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
             <div>
               <h3 className="font-display font-bold text-base">Test Sacred AI NSFW Image Guard</h3>
               <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-1">
-                Upload a test image to see Sacred AI analyze it for explicit nudity or private parts and decide whether to auto-ban.
+                Upload a local image or paste a public image URL to scan for explicit nudity or NSFW content (no Gemini key required).
               </p>
             </div>
+
+            <input
+              type="url"
+              value={testImageUrl}
+              onChange={(e) => {
+                setTestImageUrl(e.target.value);
+                setImageResult(null);
+              }}
+              placeholder="Optional: https://cdn.discordapp.com/attachments/..."
+              className="w-full min-h-[42px] px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
+            />
 
             <label className="min-h-[120px] rounded-xl border border-dashed border-zinc-300 dark:border-white/[0.12] bg-zinc-50 dark:bg-[#0D0E11] hover:border-[#5865F2] flex flex-col items-center justify-center p-4 text-center cursor-pointer transition-colors">
               <input
                 type="file"
                 accept="image/png,image/jpeg,image/webp,image/gif"
-                onChange={handleImageFileSelect}
+                onChange={(e) => {
+                  setTestImageUrl('');
+                  handleImageFileSelect(e);
+                }}
                 className="sr-only"
               />
-              {testImagePreview ? (
+              {testImageUrl.trim() ? (
+                <img
+                  src={testImageUrl.trim()}
+                  alt="Image URL preview"
+                  className="max-h-40 rounded-lg object-contain"
+                />
+              ) : testImagePreview ? (
                 <img
                   src={testImagePreview}
                   alt="Selected test preview"
@@ -1248,9 +1274,9 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
                 <>
                   <ImageIcon className="w-6 h-6 text-zinc-400 mb-2" />
                   <span className="text-xs font-medium text-zinc-700 dark:text-zinc-300">
-                    Click to choose an image (PNG, JPG, WebP)
+                    Click to choose an image (PNG, JPG, WebP, GIF)
                   </span>
-                  <span className="text-[11px] text-zinc-400 mt-0.5">Analyzed server-side by Sacred AI</span>
+                  <span className="text-[11px] text-zinc-400 mt-0.5">Analyzed server-side by Sacred Vision</span>
                 </>
               )}
             </label>
@@ -1261,12 +1287,12 @@ export const ModerationView: React.FC<ModerationViewProps> = ({
               </span>
               <button
                 type="button"
-                disabled={testingImage || !testImagePreview}
+                disabled={testingImage || (!testImageUrl.trim() && !testImagePreview)}
                 onClick={handleTestImage}
                 className="min-h-[42px] px-4 py-2 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-45 text-white text-xs font-medium inline-flex items-center gap-2 whitespace-nowrap cursor-pointer"
               >
                 <ShieldAlert className="w-3.5 h-3.5" />
-                <span>{testingImage ? 'Scanning with Sacred AI...' : 'Scan Image'}</span>
+                <span>{testingImage ? 'Scanning image...' : 'Scan Image'}</span>
               </button>
             </div>
 

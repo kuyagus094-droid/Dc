@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { KeyRound, LogOut, Moon, ShieldCheck, Sun, UserCheck } from 'lucide-react';
+import { AlertTriangle, Database, KeyRound, LogOut, Moon, RotateCcw, ShieldCheck, Sun, UserCheck } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 
 interface AccountSettingsViewProps {
@@ -8,6 +8,7 @@ interface AccountSettingsViewProps {
   dark: boolean;
   onToggleTheme: () => void;
   onLogout: () => void;
+  onDatabaseReset?: () => void;
   onUnauthorized: () => void;
 }
 
@@ -17,6 +18,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   dark,
   onToggleTheme,
   onLogout,
+  onDatabaseReset,
   onUnauthorized,
 }) => {
   const [currentPassword, setCurrentPassword] = useState('');
@@ -24,6 +26,9 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
   const [confirmPassword, setConfirmPassword] = useState('');
   const [saving, setSaving] = useState(false);
   const [revoking, setRevoking] = useState(false);
+  const [resettingDb, setResettingDb] = useState(false);
+  const [confirmResetDb, setConfirmResetDb] = useState(false);
+  const [includePanelsAndRewards, setIncludePanelsAndRewards] = useState(false);
   const [feedback, setFeedback] = useState<{ type: 'success' | 'error'; text: string } | null>(null);
 
   const handleChangePassword = async (e: React.FormEvent) => {
@@ -49,7 +54,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       setCurrentPassword('');
       setNewPassword('');
       setConfirmPassword('');
-      setFeedback({ type: 'success', text: 'Owner passcode updated successfully.' });
+      setFeedback({ type: 'success', text: 'Password updated successfully.' });
     } catch (err) {
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Unable to update passcode.' });
     } finally {
@@ -74,6 +79,56 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
       setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Unable to revoke sessions.' });
     } finally {
       setRevoking(false);
+    }
+  };
+
+  const handleResetDatabase = async () => {
+    setResettingDb(true);
+    setFeedback(null);
+    try {
+      const data = await apiRequest<{
+        ok: boolean;
+        cleared: {
+          messages: number;
+          conversations: number;
+          activityLogs: number;
+          moderationStrikes: number;
+          moderationIncidents: number;
+          userLevels: number;
+          giveaways: number;
+          tickets: number;
+          rolePanels: number;
+          levelRoleRewards: number;
+        };
+      }>('/api/auth/reset-db', {
+        method: 'POST',
+        token,
+        body: { includePanelsAndRewards },
+        onUnauthorized,
+      });
+      const c = data.cleared;
+      const total =
+        c.messages +
+        c.conversations +
+        c.activityLogs +
+        c.moderationStrikes +
+        c.moderationIncidents +
+        c.userLevels +
+        c.giveaways +
+        c.tickets +
+        c.rolePanels +
+        c.levelRoleRewards;
+      setConfirmResetDb(false);
+      setIncludePanelsAndRewards(false);
+      onDatabaseReset?.();
+      setFeedback({
+        type: 'success',
+        text: `Database reset complete (${total.toLocaleString()} record${total === 1 ? '' : 's'} cleared). Bot token, AI keys, password, and moderation rules were preserved.`,
+      });
+    } catch (err) {
+      setFeedback({ type: 'error', text: err instanceof Error ? err.message : 'Failed to reset database.' });
+    } finally {
+      setResettingDb(false);
     }
   };
 
@@ -139,53 +194,53 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         >
           <div className="flex items-center gap-2 pb-3 border-b border-zinc-100 dark:border-white/[0.06]">
             <KeyRound className="w-4 h-4 text-[#5865F2] dark:text-[#7C88FF]" />
-            <h3 className="font-display font-semibold text-base">Update Owner Passcode</h3>
+            <h3 className="font-display font-semibold text-base">Update Password</h3>
           </div>
 
           {envManaged ? (
             <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
-              Your owner passcode is currently controlled by the <code className="font-mono text-xs">ADMIN_PASSWORD</code> environment secret. Update it in your hosting environment or Secrets panel.
+              Your account password is managed in your hosting settings. Update <code className="font-mono text-xs">ADMIN_PASSWORD</code> there whenever you want to change it.
             </p>
           ) : (
             <>
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                  Current Passcode
+                  Current Password
                 </label>
                 <input
                   type="password"
                   value={currentPassword}
                   onChange={(e) => setCurrentPassword(e.target.value)}
                   required
-                  placeholder="Enter current passcode"
+                  placeholder="Enter current password"
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                  New Passcode (min. 8 characters)
+                  New Password (min. 8 characters)
                 </label>
                 <input
                   type="password"
                   value={newPassword}
                   onChange={(e) => setNewPassword(e.target.value)}
                   required
-                  placeholder="Enter new passcode"
+                  placeholder="Enter new password"
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
                 />
               </div>
 
               <div>
                 <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                  Confirm New Passcode
+                  Confirm New Password
                 </label>
                 <input
                   type="password"
                   value={confirmPassword}
                   onChange={(e) => setConfirmPassword(e.target.value)}
                   required
-                  placeholder="Repeat new passcode"
+                  placeholder="Repeat new password"
                   className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
                 />
               </div>
@@ -197,7 +252,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
                   className="w-full sm:w-auto min-h-[44px] px-5 py-2.5 rounded-xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-50 text-white text-sm font-medium inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
                 >
                   <ShieldCheck className="w-4 h-4" />
-                  <span>{saving ? 'Updating...' : 'Save New Passcode'}</span>
+                  <span>{saving ? 'Updating...' : 'Save New Password'}</span>
                 </button>
               </div>
             </>
@@ -208,21 +263,21 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
         <section className="lg:col-span-5 bg-white dark:bg-[#14161A] border border-zinc-200/80 dark:border-white/[0.06] rounded-2xl p-5 sm:p-6 space-y-4">
           <div className="flex items-center gap-2 pb-3 border-b border-zinc-100 dark:border-white/[0.06]">
             <UserCheck className="w-4 h-4 text-[#5865F2] dark:text-[#7C88FF]" />
-            <h3 className="font-display font-semibold text-base">Session & Vault Security</h3>
+            <h3 className="font-display font-semibold text-base">Session &amp; Security</h3>
           </div>
 
           <div className="space-y-3 text-xs text-zinc-600 dark:text-zinc-400 leading-relaxed">
             <div className="flex items-center justify-between py-1.5 border-b border-zinc-100 dark:border-white/[0.05]">
-              <span>Credential Encryption</span>
-              <span className="font-mono text-zinc-900 dark:text-zinc-100">AES-256-GCM</span>
+              <span>Credentials</span>
+              <span className="font-medium text-zinc-900 dark:text-zinc-100">Encrypted</span>
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-zinc-100 dark:border-white/[0.05]">
-              <span>Passcode Hashing</span>
-              <span className="font-mono text-zinc-900 dark:text-zinc-100">scrypt (64-byte)</span>
+              <span>Password Protection</span>
+              <span className="font-medium text-zinc-900 dark:text-zinc-100">Enabled</span>
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-zinc-100 dark:border-white/[0.05]">
-              <span>Browser Token Storage</span>
-              <span className="font-mono text-zinc-900 dark:text-zinc-100">In-Memory Only</span>
+              <span>Session Token</span>
+              <span className="font-medium text-zinc-900 dark:text-zinc-100">Active (In-Memory)</span>
             </div>
           </div>
 
@@ -236,6 +291,74 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
           </button>
         </section>
       </div>
+
+      {/* Database Maintenance / Reset */}
+      <section className="bg-white dark:bg-[#14161A] border border-red-200/80 dark:border-red-900/40 rounded-2xl p-5 sm:p-6 space-y-4">
+        <div className="flex items-center gap-2 pb-3 border-b border-zinc-100 dark:border-white/[0.06]">
+          <Database className="w-4 h-4 text-red-500" />
+          <h3 className="font-display font-semibold text-base">Database Maintenance</h3>
+        </div>
+
+        <p className="text-xs sm:text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed">
+          Clear saved conversations, messages, activity logs, moderation warnings &amp; incidents, XP leaderboard,
+          giveaways, support tickets, and command usage counters in one click. Your{' '}
+          <strong className="font-medium text-zinc-900 dark:text-zinc-100">
+            bot token, AI provider keys, owner password, active session, and moderation rules
+          </strong>{' '}
+          are kept safe.
+        </p>
+
+        <label className="inline-flex items-center gap-2.5 text-xs text-zinc-700 dark:text-zinc-300 cursor-pointer select-none">
+          <input
+            type="checkbox"
+            checked={includePanelsAndRewards}
+            onChange={(e) => setIncludePanelsAndRewards(e.target.checked)}
+            disabled={resettingDb}
+            className="w-4 h-4 accent-red-600"
+          />
+          <span>Also delete saved Button Role panels and Level Role rewards</span>
+        </label>
+
+        {confirmResetDb ? (
+          <div className="p-3.5 rounded-xl bg-red-50 dark:bg-red-950/30 border border-red-200 dark:border-red-900/60 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="flex items-start gap-2 text-xs text-red-700 dark:text-red-300">
+              <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+              <span>This permanently deletes the selected database records and cannot be undone.</span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={resettingDb}
+                onClick={() => setConfirmResetDb(false)}
+                className="min-h-[38px] px-3.5 py-1.5 rounded-xl border border-zinc-200 dark:border-white/[0.1] bg-white dark:bg-[#14161A] text-xs font-medium cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={resettingDb}
+                onClick={handleResetDatabase}
+                className="min-h-[38px] px-4 py-1.5 rounded-xl bg-red-600 hover:bg-red-700 disabled:opacity-50 text-white text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <RotateCcw className={`w-3.5 h-3.5 ${resettingDb ? 'animate-spin' : ''}`} />
+                <span>{resettingDb ? 'Resetting...' : 'Yes, Reset Database'}</span>
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div>
+            <button
+              type="button"
+              disabled={resettingDb}
+              onClick={() => setConfirmResetDb(true)}
+              className="min-h-[42px] px-4 py-2 rounded-xl border border-red-300 dark:border-red-900/70 text-red-600 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/30 text-xs font-medium inline-flex items-center gap-2 transition-colors cursor-pointer"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              <span>Reset Database</span>
+            </button>
+          </div>
+        )}
+      </section>
     </div>
   );
 };

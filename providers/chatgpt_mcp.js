@@ -388,7 +388,7 @@ export default {
       }
     }
 
-    const answer = extracted.answer;
+    const answer = cleanChatGptMarkup(extracted.answer);
     if (!answer) {
       throw new Error('GPT provider returned an empty answer.');
     }
@@ -400,3 +400,46 @@ export default {
     };
   },
 };
+
+function cleanChatGptMarkup(rawText) {
+  const input = String(rawText || '').replace(/\r\n/g, '\n');
+  if (!input.trim()) return '';
+
+  // Remove hidden ChatGPT private-use citation markers (e.g. citeturn0search0)
+  const withoutHiddenCites = input
+    .replace(/\uE200[\s\S]*?\uE201/g, '')
+    .replace(/[\uE200-\uE20F]/g, '');
+
+  // Strip standalone directive fence lines like `:::writing{variant="document" ...}` and `:::`
+  // while preserving anything inside triple-backtick code blocks.
+  const lines = withoutHiddenCites.split('\n');
+  const cleanedLines = [];
+  let inCodeBlock = false;
+
+  for (const line of lines) {
+    const trimmed = line.trim();
+    if (trimmed.startsWith('```')) {
+      inCodeBlock = !inCodeBlock;
+      cleanedLines.push(line);
+      continue;
+    }
+
+    if (!inCodeBlock) {
+      // Opening directive e.g. `:::writing{variant="document" title="..." id="58321"}` or `:::canvas`
+      if (/^:{3,}\s*[a-zA-Z][a-zA-Z0-9_-]*\s*(\{.*\})?\s*$/.test(trimmed)) {
+        continue;
+      }
+      // Closing directive `:::`
+      if (/^:{3,}\s*$/.test(trimmed)) {
+        continue;
+      }
+    }
+
+    cleanedLines.push(line);
+  }
+
+  return cleanedLines
+    .join('\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}

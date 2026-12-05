@@ -153,11 +153,166 @@ export function initializeDatabase(): void {
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
+    CREATE TABLE IF NOT EXISTS user_levels (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_tag TEXT NOT NULL DEFAULT '',
+      guild_name TEXT NOT NULL DEFAULT '',
+      avatar_url TEXT NOT NULL DEFAULT '',
+      xp INTEGER NOT NULL DEFAULT 0,
+      level INTEGER NOT NULL DEFAULT 0,
+      messages_count INTEGER NOT NULL DEFAULT 0,
+      last_xp_at INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (guild_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS level_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      xp_min INTEGER NOT NULL DEFAULT 15,
+      xp_max INTEGER NOT NULL DEFAULT 25,
+      cooldown_sec INTEGER NOT NULL DEFAULT 45,
+      announce_levelup INTEGER NOT NULL DEFAULT 1,
+      announce_channel_id TEXT NOT NULL DEFAULT '',
+      levelup_message TEXT NOT NULL DEFAULT 'Congratulations {user}! You reached **Level {level}**!',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS level_role_rewards (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL DEFAULT '',
+      level INTEGER NOT NULL,
+      role_id TEXT NOT NULL,
+      role_name TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS giveaways (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL DEFAULT '',
+      guild_name TEXT NOT NULL DEFAULT '',
+      channel_id TEXT NOT NULL DEFAULT '',
+      message_id TEXT NOT NULL DEFAULT '',
+      prize TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      winner_count INTEGER NOT NULL DEFAULT 1,
+      host_tag TEXT NOT NULL DEFAULT 'Admin',
+      ends_at TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
+      winners_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS giveaway_entries (
+      giveaway_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_tag TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (giveaway_id, user_id),
+      FOREIGN KEY (giveaway_id) REFERENCES giveaways(id) ON DELETE CASCADE
+    );
+
+    CREATE TABLE IF NOT EXISTS role_panels (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL DEFAULT '',
+      guild_name TEXT NOT NULL DEFAULT '',
+      channel_id TEXT NOT NULL DEFAULT '',
+      message_id TEXT NOT NULL DEFAULT '',
+      title TEXT NOT NULL,
+      description TEXT NOT NULL DEFAULT '',
+      roles_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS ticket_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      category_id TEXT NOT NULL DEFAULT '',
+      support_role_id TEXT NOT NULL DEFAULT '',
+      panel_title TEXT NOT NULL DEFAULT 'Support Tickets',
+      panel_description TEXT NOT NULL DEFAULT 'Need help, want to report an issue, or contact staff? Click the button below to open a private support ticket.',
+      welcome_message TEXT NOT NULL DEFAULT 'Welcome {user}! A staff member will be with you shortly. Please describe your request below.',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS tickets (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL DEFAULT '',
+      guild_name TEXT NOT NULL DEFAULT '',
+      channel_id TEXT NOT NULL DEFAULT '',
+      channel_name TEXT NOT NULL DEFAULT '',
+      user_id TEXT NOT NULL DEFAULT '',
+      user_tag TEXT NOT NULL DEFAULT '',
+      subject TEXT NOT NULL DEFAULT 'General Support',
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+      closed_by TEXT NOT NULL DEFAULT '',
+      transcript TEXT NOT NULL DEFAULT '',
+      created_at TEXT NOT NULL DEFAULT (datetime('now')),
+      closed_at TEXT NOT NULL DEFAULT ''
+    );
+
+    CREATE TABLE IF NOT EXISTS security_shield (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      antispam_enabled INTEGER NOT NULL DEFAULT 1,
+      spam_max_messages INTEGER NOT NULL DEFAULT 5,
+      spam_window_sec INTEGER NOT NULL DEFAULT 6,
+      spam_mute_minutes INTEGER NOT NULL DEFAULT 2,
+      antilink_enabled INTEGER NOT NULL DEFAULT 0,
+      block_invites INTEGER NOT NULL DEFAULT 1,
+      block_all_links INTEGER NOT NULL DEFAULT 0,
+      allowed_domains TEXT NOT NULL DEFAULT 'youtube.com, youtu.be, github.com, tenor.com, giphy.com',
+      raid_protection_enabled INTEGER NOT NULL DEFAULT 1,
+      raid_join_threshold INTEGER NOT NULL DEFAULT 6,
+      raid_window_sec INTEGER NOT NULL DEFAULT 15,
+      raid_action TEXT NOT NULL DEFAULT 'alert' CHECK (raid_action IN ('alert', 'timeout', 'kick')),
+      raid_mode_active INTEGER NOT NULL DEFAULT 0,
+      raid_alert_channel_id TEXT NOT NULL DEFAULT '',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS stranger_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      filter_profanity INTEGER NOT NULL DEFAULT 1,
+      block_links INTEGER NOT NULL DEFAULT 1,
+      panel_title TEXT NOT NULL DEFAULT 'Talk to a Stranger (Anonymous)',
+      panel_description TEXT NOT NULL DEFAULT 'Match with a random member in private DMs. Completely anonymous and **text messages only** — images, files, and stickers are disabled.',
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS stranger_queue (
+      user_id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL DEFAULT '',
+      last_partner_id TEXT NOT NULL DEFAULT '',
+      joined_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS stranger_sessions (
+      id TEXT PRIMARY KEY,
+      user_a_id TEXT NOT NULL,
+      user_b_id TEXT NOT NULL,
+      guild_id TEXT NOT NULL DEFAULT '',
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'ended')),
+      message_count INTEGER NOT NULL DEFAULT 0,
+      started_at TEXT NOT NULL DEFAULT (datetime('now')),
+      ended_at TEXT NOT NULL DEFAULT ''
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_created ON activity_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_conversations_source ON conversations(source, updated_at DESC);
     CREATE INDEX IF NOT EXISTS idx_mod_incidents_created ON moderation_incidents(id DESC);
+    CREATE INDEX IF NOT EXISTS idx_user_levels_rank ON user_levels(guild_id, xp DESC);
+    CREATE INDEX IF NOT EXISTS idx_giveaways_status ON giveaways(status, ends_at);
+    CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status, created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_stranger_sessions_status ON stranger_sessions(status, started_at DESC);
   `);
+
+  db.prepare(`INSERT OR IGNORE INTO level_config (id) VALUES (1)`).run();
+  db.prepare(`INSERT OR IGNORE INTO ticket_config (id) VALUES (1)`).run();
+  db.prepare(`INSERT OR IGNORE INTO security_shield (id) VALUES (1)`).run();
+  db.prepare(`INSERT OR IGNORE INTO stranger_config (id) VALUES (1)`).run();
 
   // Seed default strict moderation rules if empty
   const existingModRules = db.prepare('SELECT id FROM moderation_rules WHERE id = 1').get();
@@ -223,14 +378,14 @@ export function initializeDatabase(): void {
     ];
 
     const defaultRulesDescription = [
-      '1. **Bawal Magmura (Strict No-Profanity Policy)**',
-      '• Mahigpit na ipinagbabawal ang pagmumura o bastos na salita (tulad ng *boang, yaw/yawa, putangina, inamo, gago, bobo*, at iba pa).',
-      '• **3-Warning Rule:** Mayroon kang **3 warnings** bago ma-mute. Sa pang-3 warning, automatic kang **ma-mute ng 2 minutes**.',
-      '• **Repeat Offense:** Kapag inulit mo pa pagkatapos ma-mute, automatic **5 minutes mute** agad ang parusa.',
+      '1. **Strict No-Profanity Policy**',
+      '• Swearing, slurs, and abusive language (English, Filipino, or Bisaya) are strictly prohibited.',
+      '• **3-Warning Rule:** You receive **3 warnings** before a mute. On the 3rd warning, you are automatically **muted for 2 minutes**.',
+      '• **Repeat Offense:** Continued profanity after being muted results in an automatic **5-minute mute**.',
       '',
-      '2. **Bawal ang Malalaswa / NSFW Images (Sacred AI Auto-Ban)**',
-      '• Mahigpit na ipinagbabawal ang pagpapadala ng malalaswang litrato, hubad na katawan ng babae o lalaki, o anumang private parts.',
-      '• Automatic itong made-detect at made-delete ni **Sacred AI** at **automatic BAN** agad sa server.',
+      '2. **No Explicit / NSFW Images (Sacred AI Guard)**',
+      '• Sending explicit nudity, pornography, or exposed private parts is strictly prohibited.',
+      '• Violating images are automatically detected and deleted by **Sacred AI** (**1st attempt:** 2-minute mute · **2nd attempt:** permanent BAN).',
     ].join('\n');
 
     db.prepare(`
@@ -365,3 +520,69 @@ export function initializeDatabase(): void {
   // Purge expired sessions on boot
   db.prepare(`DELETE FROM sessions WHERE datetime(expires_at) <= datetime('now')`).run();
 }
+
+export interface ResetDatabaseOptions {
+  includePanelsAndRewards?: boolean;
+}
+
+export interface ResetDatabaseSummary {
+  messages: number;
+  conversations: number;
+  activityLogs: number;
+  moderationStrikes: number;
+  moderationIncidents: number;
+  userLevels: number;
+  giveaways: number;
+  tickets: number;
+  rolePanels: number;
+  levelRoleRewards: number;
+}
+
+export function resetDatabaseData(options: ResetDatabaseOptions = {}): ResetDatabaseSummary {
+  const runReset = db.transaction((): ResetDatabaseSummary => {
+    const messages = db.prepare(`DELETE FROM messages`).run().changes;
+    const conversations = db.prepare(`DELETE FROM conversations`).run().changes;
+    const activityLogs = db.prepare(`DELETE FROM activity_logs`).run().changes;
+    const moderationStrikes = db.prepare(`DELETE FROM moderation_strikes`).run().changes;
+    const moderationIncidents = db.prepare(`DELETE FROM moderation_incidents`).run().changes;
+    const userLevels = db.prepare(`DELETE FROM user_levels`).run().changes;
+    db.prepare(`DELETE FROM giveaway_entries`).run();
+    const giveaways = db.prepare(`DELETE FROM giveaways`).run().changes;
+    const tickets = db.prepare(`DELETE FROM tickets`).run().changes;
+    db.prepare(`DELETE FROM stranger_queue`).run();
+    db.prepare(`DELETE FROM stranger_sessions`).run();
+    db.prepare(`UPDATE commands_config SET usage_count = 0, last_used_at = NULL`).run();
+
+    let rolePanels = 0;
+    let levelRoleRewards = 0;
+    if (options.includePanelsAndRewards) {
+      rolePanels = db.prepare(`DELETE FROM role_panels`).run().changes;
+      levelRoleRewards = db.prepare(`DELETE FROM level_role_rewards`).run().changes;
+    }
+
+    db.prepare(
+      `INSERT INTO activity_logs (level, category, message, details) VALUES ('warn', 'system', ?, ?)`
+    ).run(
+      'Database reset executed from web dashboard',
+      options.includePanelsAndRewards
+        ? 'Cleared messages, logs, warnings, XP, giveaways, tickets, role panels, and level rewards.'
+        : 'Cleared messages, logs, warnings, XP, giveaways, and tickets (kept config, keys, rules & panels).'
+    );
+
+    return {
+      messages,
+      conversations,
+      activityLogs,
+      moderationStrikes,
+      moderationIncidents,
+      userLevels,
+      giveaways,
+      tickets,
+      rolePanels,
+      levelRoleRewards,
+    };
+  });
+
+  return runReset();
+}
+

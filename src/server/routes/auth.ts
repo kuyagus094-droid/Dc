@@ -11,6 +11,7 @@ import {
   verifyOwnerLogin,
 } from '../middleware/auth.ts';
 import { isNonEmptyString } from '../middleware/validation.ts';
+import { resetDatabaseData } from '../config/database.ts';
 
 const router = Router();
 
@@ -70,6 +71,18 @@ router.post('/revoke-sessions', requireAuth, (req, res) => {
   const token = extractBearerToken(req.headers.authorization);
   const revoked = revokeOtherSessions(token);
   res.json({ ok: true, revoked });
+});
+
+router.post('/reset-db', requireAuth, (req, res) => {
+  const includePanelsAndRewards = Boolean(req.body?.includePanelsAndRewards);
+  try {
+    const cleared = resetDatabaseData({ includePanelsAndRewards });
+    res.json({ ok: true, cleared });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to reset database.',
+    });
+  }
 });
 
 router.post('/logout', requireAuth, (req, res) => {

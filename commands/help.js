@@ -79,37 +79,46 @@ export default {
       (cmd) => cmd.category !== 'ai' && cmd.category !== 'community'
     );
 
-    const formatList = (list) =>
-      list
-        .map((cmd) => {
-          const slashCmd = `/${cmd.name}`;
-          const prefixCmd = `${prefix}${cmd.name}`;
-          const commandLabel =
-            prefixCmd === slashCmd ? `**\`${slashCmd}\`**` : `**\`${slashCmd}\`** · **\`${prefixCmd}\`**`;
-          const aliasText = cmd.aliases?.length ? ` *(${cmd.aliases.map((a) => `${prefix}${a}`).join(', ')})*` : '';
-          return `> ${commandLabel}${aliasText}\n> ${cmd.description}`;
-        })
-        .join('\n\n');
+    const formatEntry = (cmd) => {
+      const slashCmd = `/${cmd.name}`;
+      const prefixCmd = `${prefix}${cmd.name}`;
+      const commandLabel =
+        prefixCmd === slashCmd ? `**\`${slashCmd}\`**` : `**\`${slashCmd}\`** · **\`${prefixCmd}\`**`;
+      const aliasText = cmd.aliases?.length ? ` *(${cmd.aliases.map((a) => `${prefix}${a}`).join(', ')})*` : '';
+      return `> ${commandLabel}${aliasText}\n> ${cmd.description}`;
+    };
+
+    const pushChunkedFields = (fieldsArr, baseTitle, list) => {
+      if (list.length === 0) return;
+      const chunks = [];
+      let current = '';
+      for (const cmd of list) {
+        const entry = formatEntry(cmd);
+        const candidate = current ? `${current}\n\n${entry}` : entry;
+        if (candidate.length > 1000 && current) {
+          chunks.push(current);
+          current = entry.slice(0, 1000);
+        } else {
+          current = candidate;
+        }
+      }
+      if (current) chunks.push(current);
+
+      chunks.forEach((chunk, idx) => {
+        const name =
+          chunks.length === 1
+            ? `${baseTitle} (${list.length})`
+            : idx === 0
+              ? `${baseTitle} (${list.length}) · 1/${chunks.length}`
+              : `${baseTitle} · ${idx + 1}/${chunks.length}`;
+        fieldsArr.push({ name, value: chunk });
+      });
+    };
 
     const fields = [];
-    if (aiCommands.length > 0) {
-      fields.push({
-        name: `AI Assistants & Memory (${aiCommands.length})`,
-        value: formatList(aiCommands).slice(0, 1020),
-      });
-    }
-    if (communityCommands.length > 0) {
-      fields.push({
-        name: `Community & Welcome (${communityCommands.length})`,
-        value: formatList(communityCommands).slice(0, 1020),
-      });
-    }
-    if (toolCommands.length > 0) {
-      fields.push({
-        name: `Smart Tools & Custom (${toolCommands.length})`,
-        value: formatList(toolCommands).slice(0, 1020),
-      });
-    }
+    pushChunkedFields(fields, 'AI Assistants & Memory', aiCommands);
+    pushChunkedFields(fields, 'Community & Welcome', communityCommands);
+    pushChunkedFields(fields, 'Smart Tools & Custom', toolCommands);
 
     fields.push({
       name: 'Quick Tips',

@@ -1,4 +1,5 @@
-import { GoogleGenAI, ThinkingLevel, Type } from '@google/genai';
+import path from 'path';
+import { pathToFileURL } from 'url';
 import type { Server as SocketIOServer } from 'socket.io';
 import {
   ChannelType,
@@ -11,10 +12,10 @@ import {
 } from 'discord.js';
 import { db } from '../config/database.ts';
 import { validateOutboundEndpoint } from '../middleware/validation.ts';
-import { redactSecrets } from './credentialService.ts';
+import { decryptSecret, redactSecrets } from './credentialService.ts';
 import { logActivity } from './logService.ts';
 
-export type NsfwAction = 'ban' | 'timeout' | 'delete';
+export type NsfwAction = 'ban' | 'mute_then_ban' | 'timeout' | 'delete';
 
 export interface ModerationRulesConfig {
   enabled: boolean;
@@ -208,7 +209,9 @@ export function getModerationRules(): ModerationRulesConfig {
   }
 
   const action: NsfwAction =
-    row.nsfw_action === 'timeout' || row.nsfw_action === 'delete' ? row.nsfw_action : 'ban';
+    row.nsfw_action === 'mute_then_ban' || row.nsfw_action === 'timeout' || row.nsfw_action === 'delete'
+      ? row.nsfw_action
+      : 'ban';
 
   return {
     enabled: Boolean(row.enabled),
@@ -277,7 +280,10 @@ export function updateModerationRules(updates: Partial<{
   const nextNsfwEnabled =
     typeof updates.nsfw_image_enabled === 'boolean' ? updates.nsfw_image_enabled : current.nsfw_image_enabled;
   const nextNsfwAction: NsfwAction =
-    updates.nsfw_action === 'ban' || updates.nsfw_action === 'timeout' || updates.nsfw_action === 'delete'
+    updates.nsfw_action === 'ban' ||
+    updates.nsfw_action === 'mute_then_ban' ||
+    updates.nsfw_action === 'timeout' ||
+    updates.nsfw_action === 'delete'
       ? updates.nsfw_action
       : current.nsfw_action;
   const nextLogChannel =
@@ -519,17 +525,114 @@ function looksSuspiciouslyObfuscated(text: string): boolean {
   return /[a-z][*@#$%_~^]{1,3}[a-z]/i.test(t) || /\b[a-z]\*{2,}/i.test(t);
 }
 
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+interface HasDataProviderRow {
+  provider_key: string;
+  api_endpoint: string;
+  api_key_encrypted: string;
+  model_name: string;
+  timeout_ms: number;
+}
+
+interface HasDataResolvedConfig {
+  apiKey: string;
+  endpoint: string;
+  model: string;
+  timeoutMs: number;
+}
+
+function getHasDataModerationConfig(): HasDataResolvedConfig | null {
+  const sacredRow = db
+    .prepare('SELECT provider_key, api_endpoint, api_key_encrypted, model_name, timeout_ms FROM ai_providers WHERE provider_key = ?')
+    .get('sacred_hasdata') as HasDataProviderRow | undefined;
+
+  const gptRow = db
+    .prepare('SELECT provider_key, api_endpoint, api_key_encrypted, model_name, timeout_ms FROM ai_providers WHERE provider_key = ?')
+    .get('chatgpt_mcp') as HasDataProviderRow | undefined;
+
+  const sacredKey = sacredRow?.api_key_encrypted ? decryptSecret(sacredRow.api_key_encrypted) : '';
+  const gptKey = gptRow?.api_key_encrypted ? decryptSecret(gptRow.api_key_encrypted) : '';
+  const envKey = (process.env.HASDATA_API_KEY || '').trim();
+  const apiKey = (sacredKey || gptKey || envKey).trim();
+
   if (!apiKey) return null;
-  return new GoogleGenAI({
+
+  const endpoint = (
+    sacredRow?.api_endpoint ||
+    gptRow?.api_endpoint ||
+    'https://mcp.hasdata.com/mcp?apis=chatgpt'
+  ).trim();
+
+  const endpointCheck = validateOutboundEndpoint(endpoint);
+  if (!endpointCheck.valid) {
+    throw new Error(endpointCheck.error || 'Blocked invalid HasData endpoint.');
+  }
+
+  return {
     apiKey,
-    httpOptions: {
-      headers: {
-        'User-Agent': 'aistudio-build',
-      },
-    },
+    endpoint,
+    model: (sacredRow?.model_name || gptRow?.model_name || 'gpt-auto').trim(),
+    timeoutMs: Number(sacredRow?.timeout_ms || gptRow?.timeout_ms || 45000),
+  };
+}
+
+async function callHasDataModeration(params: {
+  systemPrompt: string;
+  prompt: string;
+}): Promise<{ text: string; model: string }> {
+  const cfg = getHasDataModerationConfig();
+  if (!cfg) {
+    throw new Error(
+      'HasData API key is not configured. Add your HasData key in AI Config (Sacred AI / GPT) or set HASDATA_API_KEY in Settings > Secrets.'
+    );
+  }
+
+  const modPath = path.resolve(process.cwd(), 'providers', 'sacred_hasdata.js');
+  const mod = (await import(pathToFileURL(modPath).href)).default as {
+    generate: (args: {
+      apiKey: string;
+      endpoint: string;
+      model: string;
+      systemPrompt: string;
+      history: Array<{ role: string; content: string }>;
+      prompt: string;
+      timeoutMs: number;
+    }) => Promise<{ text: string; model: string }>;
+  };
+
+  return mod.generate({
+    apiKey: cfg.apiKey,
+    endpoint: cfg.endpoint,
+    model: cfg.model,
+    systemPrompt: params.systemPrompt,
+    history: [],
+    prompt: params.prompt,
+    timeoutMs: cfg.timeoutMs,
   });
+}
+
+function parseJsonObjectLoose<T>(rawText: string): T | null {
+  const trimmed = (rawText || '').trim();
+  if (!trimmed) return null;
+
+  const unfenced = trimmed
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/i, '')
+    .trim();
+
+  try {
+    return JSON.parse(unfenced) as T;
+  } catch {
+    const start = unfenced.indexOf('{');
+    const end = unfenced.lastIndexOf('}');
+    if (start !== -1 && end > start) {
+      try {
+        return JSON.parse(unfenced.slice(start, end + 1)) as T;
+      } catch {
+        return null;
+      }
+    }
+    return null;
+  }
 }
 
 export async function detectProfanityWithSacredAI(
@@ -544,191 +647,179 @@ export async function detectProfanityWithSacredAI(
     return { flagged: false, matchedTerm: '', source: 'none', reason: '' };
   }
 
-  const ai = getGeminiClient();
-  if (!ai) {
+  const hasDataCfg = getHasDataModerationConfig();
+  if (!hasDataCfg) {
     return { flagged: false, matchedTerm: '', source: 'none', reason: '' };
   }
 
   try {
-    const response = await ai.models.generateContent({
-      model: 'gemini-4-hydrogen',
-      contents: [
-        {
-          role: 'user',
-          parts: [
-            {
-              text: `Analyze this Discord chat message for profanity, swearing, or censored/obfuscated Filipino/Bisaya/English curse words (like boang, yaw/yawa, putangina, inamo, gago, bobo, tangina, fuck, shit, etc.):\n\n"${text.slice(0, 800)}"`,
-            },
-          ],
-        },
-      ],
-      config: {
-        thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        systemInstruction:
-          'You are Sacred AI, a strict Discord profanity moderator for English, Tagalog, and Bisaya communities. Only flag genuine swearing, slurs, or censored curse attempts (like p*tangina, y*wa, b0ang). Do NOT flag polite or normal conversation.',
-        responseMimeType: 'application/json',
-        responseSchema: {
-          type: Type.OBJECT,
-          properties: {
-            isProfanity: { type: Type.BOOLEAN },
-            matchedTerm: { type: Type.STRING },
-            reason: { type: Type.STRING },
-          },
-          required: ['isProfanity', 'matchedTerm', 'reason'],
-        },
-      },
+    const response = await callHasDataModeration({
+      systemPrompt:
+        'You are Sacred AI, a strict Discord profanity moderator for English, Tagalog, and Bisaya communities. Only flag genuine swearing, slurs, or censored curse attempts (like p*tangina, y*wa, b0ang). Do NOT flag polite or normal conversation. Reply ONLY with compact JSON: {"isProfanity":boolean,"matchedTerm":string,"reason":string}.',
+      prompt: `Analyze this Discord message for profanity or obfuscated Filipino/Bisaya/English curse words:\n"${text.slice(0, 600)}"`,
     });
 
-    const parsed = JSON.parse((response.text || '{}').trim()) as {
+    const parsed = parseJsonObjectLoose<{
       isProfanity?: boolean;
       matchedTerm?: string;
       reason?: string;
-    };
-    if (parsed.isProfanity) {
+    }>(response.text);
+
+    if (parsed?.isProfanity) {
       return {
         flagged: true,
         matchedTerm: (parsed.matchedTerm || 'obfuscated profanity').slice(0, 64),
         source: 'sacred_ai',
-        reason: parsed.reason || 'Sacred AI detected censored or obfuscated profanity.',
+        reason: parsed.reason || 'Sacred AI (HasData) detected censored or obfuscated profanity.',
       };
     }
   } catch (err) {
-    logActivity('warn', 'ai', `Sacred AI profanity check skipped: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
+    logActivity('warn', 'ai', `Sacred AI (HasData) profanity check skipped: ${redactSecrets(err instanceof Error ? err.message : String(err))}`);
   }
 
   return { flagged: false, matchedTerm: '', source: 'none', reason: '' };
 }
 
 // ============================================================
-// Sacred AI NSFW / Explicit Image Detection
+// Sacred AI NSFW / Explicit Image Detection (Local Vision + HasData)
 // ============================================================
 
 const MAX_SCAN_IMAGE_BYTES = 10 * 1024 * 1024;
 const ALLOWED_IMAGE_EXT_RE = /\.(png|jpe?g|webp|gif|bmp)(\?|$)/i;
 
+interface NsfwPrediction {
+  className: 'Drawing' | 'Hentai' | 'Neutral' | 'Porn' | 'Sexy' | string;
+  probability: number;
+}
+
+interface NsfwModelLike {
+  classify: (img: unknown, topk?: number) => Promise<NsfwPrediction[]>;
+}
+
+let cachedNsfwModelPromise: Promise<NsfwModelLike> | null = null;
+
+async function getNsfwVisionModel(): Promise<NsfwModelLike> {
+  if (!cachedNsfwModelPromise) {
+    cachedNsfwModelPromise = (async () => {
+      const nsfwMod = (await import('nsfwjs')) as unknown as {
+        load?: () => Promise<NsfwModelLike>;
+        default?: { load?: () => Promise<NsfwModelLike> };
+      };
+      const loadFn = nsfwMod.load || nsfwMod.default?.load;
+      if (typeof loadFn !== 'function') {
+        throw new Error('Failed to initialize Sacred AI local NSFW vision model.');
+      }
+      return await loadFn();
+    })().catch((err) => {
+      cachedNsfwModelPromise = null;
+      throw err;
+    });
+  }
+  return cachedNsfwModelPromise;
+}
+
 export async function scanImageBufferWithSacredAI(
   imageBuffer: Buffer,
-  mimeType: string
+  _mimeType: string
 ): Promise<ImageModerationResult> {
-  const ai = getGeminiClient();
-  if (!ai) {
-    throw new Error('GEMINI_API_KEY is not configured in Settings > Secrets for Sacred AI image moderation.');
+  if (!imageBuffer || imageBuffer.byteLength === 0) {
+    throw new Error('Image buffer is empty.');
+  }
+  if (imageBuffer.byteLength > MAX_SCAN_IMAGE_BYTES) {
+    throw new Error('Image exceeds the 10 MB scan limit.');
   }
 
-  const safeMime = mimeType && mimeType.startsWith('image/') ? mimeType.split(';')[0] : 'image/jpeg';
-  const base64Data = imageBuffer.toString('base64');
+  const [{ default: sharp }, tf, model] = await Promise.all([
+    import('sharp'),
+    import('@tensorflow/tfjs'),
+    getNsfwVisionModel(),
+  ]);
 
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: {
-      parts: [
-        {
-          inlineData: {
-            mimeType: safeMime,
-            data: base64Data,
-          },
-        },
-        {
-          text:
-            'Inspect this image for strict Discord server moderation. Does this image show explicit nudity, exposed male or female private parts (genitalia, exposed bare breasts/nipples in sexual or lewd context, exposed buttocks/crotch in explicit NSFW context), pornography, or lewd/NSFW sexual body parts (real or illustrated/hentai)? Return JSON.',
-        },
-      ],
-    },
-    config: {
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-      systemInstruction:
-        'You are Sacred AI, a zero-tolerance Discord NSFW & explicit-media moderator. Flag ONLY genuine sexually explicit content, nudity, exposed male or female private parts, or pornographic/lewd imagery. Never flag clothed selfies, normal portraits, memes, gaming screenshots, food, landscapes, or harmless SFW art.',
-      responseMimeType: 'application/json',
-      responseSchema: {
-        type: Type.OBJECT,
-        properties: {
-          isExplicitNsfw: {
-            type: Type.BOOLEAN,
-            description: 'True if the image exposes private parts, nudity, or sexually explicit content.',
-          },
-          category: {
-            type: Type.STRING,
-            description:
-              'One of: safe, female_private_parts, male_private_parts, explicit_nudity, sexual_act',
-          },
-          confidence: {
-            type: Type.NUMBER,
-            description: 'Confidence score from 0.0 to 1.0',
-          },
-          reason: {
-            type: Type.STRING,
-            description: 'Short non-graphic explanation of the moderation verdict.',
-          },
-        },
-        required: ['isExplicitNsfw', 'category', 'confidence', 'reason'],
-      },
-    },
-  });
-
-  // Check if Gemini's built-in safety filter blocked the response because of sexually explicit content
-  const blockReason = String(response.promptFeedback?.blockReason || '').toUpperCase();
-  const candidate = response.candidates?.[0];
-  const finishReason = String(candidate?.finishReason || '').toUpperCase();
-  const safetyRatings = (candidate?.safetyRatings || response.promptFeedback?.safetyRatings || []) as Array<{
-    category?: string;
-    probability?: string;
-    blocked?: boolean;
-  }>;
-
-  const sexualSafetyTriggered = safetyRatings.some(
-    (r) =>
-      String(r.category || '').toUpperCase().includes('SEXUALLY_EXPLICIT') &&
-      (r.blocked || String(r.probability || '').toUpperCase() === 'HIGH' || String(r.probability || '').toUpperCase() === 'MEDIUM')
-  );
-
-  if (
-    sexualSafetyTriggered ||
-    blockReason.includes('SAFETY') ||
-    blockReason.includes('PROHIBITED') ||
-    finishReason.includes('SAFETY') ||
-    finishReason.includes('PROHIBITED') ||
-    finishReason.includes('IMAGE_SAFETY')
-  ) {
-    if (sexualSafetyTriggered || !response.text) {
-      return {
-        isExplicitNsfw: true,
-        category: 'explicit_nudity',
-        confidence: 0.98,
-        reason: 'Sacred AI safety shield blocked sexually explicit or nude imagery.',
-        model: 'gemini-4-hydrogen',
-        blockedBySafetyFilter: true,
-      };
-    }
+  let rawRgb: Buffer;
+  try {
+    rawRgb = await sharp(imageBuffer, { animated: false })
+      .rotate()
+      .removeAlpha()
+      .resize(224, 224, { fit: 'cover' })
+      .raw()
+      .toBuffer();
+  } catch {
+    throw new Error('Could not decode image file. Please upload a valid PNG, JPG, WebP, or GIF image.');
   }
 
-  const rawText = (response.text || '').trim();
-  if (!rawText) {
+  const tensor = tf.tensor3d(new Int32Array(rawRgb), [224, 224, 3], 'int32');
+  let predictions: NsfwPrediction[];
+  try {
+    predictions = await model.classify(tensor, 5);
+  } finally {
+    tensor.dispose();
+  }
+
+  const scoreMap = new Map<string, number>();
+  for (const p of predictions) {
+    scoreMap.set(p.className, Number(p.probability) || 0);
+  }
+
+  const porn = scoreMap.get('Porn') ?? 0;
+  const hentai = scoreMap.get('Hentai') ?? 0;
+  const sexy = scoreMap.get('Sexy') ?? 0;
+  const neutral = scoreMap.get('Neutral') ?? 0;
+  const drawing = scoreMap.get('Drawing') ?? 0;
+
+  const combinedExplicit = Math.min(1, porn + hentai);
+  const flagged =
+    porn >= 0.45 ||
+    hentai >= 0.50 ||
+    combinedExplicit >= 0.55 ||
+    (sexy >= 0.85 && combinedExplicit >= 0.15);
+
+  const pct = (v: number) => `${Math.round(v * 100)}%`;
+
+  if (flagged) {
+    const category =
+      porn >= hentai
+        ? porn >= 0.75
+          ? 'explicit_nudity'
+          : 'sexual_act'
+        : 'explicit_nudity';
+    const confidence = Math.max(porn, hentai, combinedExplicit, sexy >= 0.85 ? sexy : 0);
+    const defaultReason = `Explicit NSFW imagery detected (Porn ${pct(porn)}, Hentai ${pct(hentai)}, Sexy ${pct(sexy)}).`;
+
     return {
-      isExplicitNsfw: false,
-      category: 'safe',
-      confidence: 0,
-      reason: 'No explicit content detected.',
-      model: 'gemini-4-hydrogen',
+      isExplicitNsfw: true,
+      category,
+      confidence: Number(Math.min(1, confidence).toFixed(4)),
+      reason: defaultReason,
+      model: 'sacred-vision-mobilenetv2',
     };
   }
 
-  const parsed = JSON.parse(rawText) as {
-    isExplicitNsfw?: boolean;
-    category?: string;
-    confidence?: number;
-    reason?: string;
-  };
-
-  const confidence = typeof parsed.confidence === 'number' ? parsed.confidence : 0;
-  const flagged = Boolean(parsed.isExplicitNsfw) && confidence >= 0.65;
-
+  const safeConfidence = Math.min(1, Math.max(neutral, drawing, neutral + drawing));
   return {
-    isExplicitNsfw: flagged,
-    category: parsed.category || (flagged ? 'explicit_nudity' : 'safe'),
-    confidence,
-    reason: parsed.reason || (flagged ? 'Explicit NSFW imagery detected.' : 'Image appears safe.'),
-    model: 'gemini-4-hydrogen',
+    isExplicitNsfw: false,
+    category: 'safe',
+    confidence: Number(safeConfidence.toFixed(4)),
+    reason:
+      sexy >= 0.45
+        ? `Image appears suggestive but below explicit ban threshold (Sexy ${pct(sexy)}, Neutral ${pct(neutral)}).`
+        : `Image appears safe (Neutral ${pct(neutral)}, Drawing ${pct(drawing)}).`,
+    model: 'sacred-vision-mobilenetv2',
   };
+}
+
+export async function scanImageUrlWithSacredAI(imageUrl: string): Promise<ImageModerationResult> {
+  const cleanUrl = (imageUrl || '').trim();
+  const check = validateOutboundEndpoint(cleanUrl);
+  if (!check.valid) {
+    throw new Error(check.error || 'Please provide a valid public http/https image URL.');
+  }
+
+  const downloaded = await fetchDiscordImageBuffer(cleanUrl);
+  if (!downloaded) {
+    throw new Error('Could not download the image from that URL. Make sure the link is public and points directly to an image.');
+  }
+
+  return scanImageBufferWithSacredAI(downloaded.buffer, downloaded.mimeType);
 }
 
 async function fetchDiscordImageBuffer(rawUrl: string): Promise<{ buffer: Buffer; mimeType: string } | null> {
@@ -823,6 +914,46 @@ function canBypassModeration(message: Message, rules: ModerationRulesConfig, adm
   return false;
 }
 
+export function getUserNsfwOffenseCount(guildId: string, userId: string): number {
+  const row = db
+    .prepare(
+      `SELECT COUNT(*) AS cnt FROM moderation_incidents
+       WHERE guild_id = ? AND user_id = ? AND rule_type = 'nsfw_image'`
+    )
+    .get(guildId, userId) as { cnt: number } | undefined;
+  return Number(row?.cnt || 0);
+}
+
+export function recordNsfwSlashIncident(params: {
+  guildId: string;
+  guildName: string;
+  channelId: string;
+  channelName: string;
+  userId: string;
+  userTag: string;
+  actionTaken: string;
+  offenseNumber: number;
+  muteMinutes: number;
+  category: string;
+  reason: string;
+}): void {
+  recordIncident({
+    guild_id: params.guildId,
+    guild_name: params.guildName,
+    channel_id: params.channelId,
+    channel_name: params.channelName,
+    user_id: params.userId,
+    user_tag: params.userTag,
+    rule_type: 'nsfw_image',
+    action_taken: params.actionTaken,
+    warnings_after: params.offenseNumber,
+    mute_minutes: params.muteMinutes,
+    matched_term: params.category,
+    reason: params.reason,
+    message_excerpt: '[Slash command image attachment]',
+  });
+}
+
 async function sendToModLogChannel(
   guild: Guild,
   modLogChannelId: string,
@@ -875,31 +1006,44 @@ export async function moderateDiscordMessage(
   if (rules.nsfw_image_enabled) {
     const imageCandidates = collectMessageImageUrls(message);
     for (const img of imageCandidates) {
-      const downloaded = await fetchDiscordImageBuffer(img.url);
-      if (!downloaded) continue;
-
       try {
-        const verdict = await scanImageBufferWithSacredAI(downloaded.buffer, downloaded.mimeType);
+        const verdict = await scanImageUrlWithSacredAI(img.url);
         if (verdict.isExplicitNsfw) {
           await message.delete().catch(() => {});
 
+          const prevNsfwCount = getUserNsfwOffenseCount(guild.id, message.author.id);
+          const offenseNumber = prevNsfwCount + 1;
+          const nsfwFirstMuteMin = rules.first_mute_minutes || 2;
+          const shouldBan =
+            rules.nsfw_action === 'ban' ||
+            (rules.nsfw_action === 'mute_then_ban' && offenseNumber >= 2);
+          const shouldMute =
+            rules.nsfw_action === 'timeout' ||
+            (rules.nsfw_action === 'mute_then_ban' && offenseNumber === 1);
+
           let actionTaken = 'delete_only';
           let actionLabel = 'Message Deleted';
+          let appliedMuteMinutes = 0;
 
-          if (rules.nsfw_action === 'ban') {
+          if (shouldBan) {
             try {
               await message.author
                 .send(
-                  `You were banned from **${guild.name}** by Sacred AI for sending explicit/NSFW imagery (${verdict.reason}).`
+                  rules.nsfw_action === 'mute_then_ban'
+                    ? `You were permanently banned from **${guild.name}** by Sacred AI for a repeat (2nd) NSFW image violation (${verdict.reason}).`
+                    : `You were banned from **${guild.name}** by Sacred AI for sending explicit/NSFW imagery (${verdict.reason}).`
                 )
                 .catch(() => {});
 
               await guild.members.ban(message.author.id, {
                 deleteMessageSeconds: 3600,
-                reason: `Sacred AI NSFW Guard: ${verdict.category} — ${verdict.reason}`.slice(0, 500),
+                reason: `Sacred AI NSFW Guard (offense #${offenseNumber}): ${verdict.category} — ${verdict.reason}`.slice(0, 500),
               });
               actionTaken = 'ban';
-              actionLabel = 'Banned Permanently';
+              actionLabel =
+                rules.nsfw_action === 'mute_then_ban'
+                  ? `Banned Permanently (Offense #${offenseNumber})`
+                  : 'Banned Permanently';
             } catch (banErr) {
               actionTaken = 'warn_no_perm';
               actionLabel = 'Deleted (Missing Ban Permission / Role Hierarchy)';
@@ -909,26 +1053,55 @@ export async function moderateDiscordMessage(
                 `Sacred AI detected NSFW from ${message.author.tag} in '${guild.name}', deleted message but could not ban: ${redactSecrets(banErr instanceof Error ? banErr.message : String(banErr))}`
               );
             }
-          } else if (rules.nsfw_action === 'timeout') {
+          } else if (shouldMute) {
+            const muteMins = rules.nsfw_action === 'mute_then_ban' ? nsfwFirstMuteMin : rules.repeat_mute_minutes;
             try {
-              if (message.member) {
-                await message.member.timeout(
-                  rules.repeat_mute_minutes * 60 * 1000,
-                  `Sacred AI NSFW Guard: ${verdict.reason}`.slice(0, 500)
+              const member =
+                message.member || (await guild.members.fetch(message.author.id).catch(() => null));
+              if (member) {
+                await member.timeout(
+                  muteMins * 60 * 1000,
+                  `Sacred AI NSFW Guard (1st offense): ${verdict.reason}`.slice(0, 500)
                 );
-                actionTaken = `mute_${rules.repeat_mute_minutes}m`;
-                actionLabel = `Muted (${rules.repeat_mute_minutes}m)`;
+                appliedMuteMinutes = muteMins;
+                actionTaken = `mute_${muteMins}m`;
+                actionLabel =
+                  rules.nsfw_action === 'mute_then_ban'
+                    ? `Muted (${muteMins}m) — Final Warning (Next = Ban)`
+                    : `Muted (${muteMins}m)`;
+
+                await message.author
+                  .send(
+                    rules.nsfw_action === 'mute_then_ban'
+                      ? `You were muted for **${muteMins} minutes** in **${guild.name}** by Sacred AI for sending explicit/NSFW imagery (1st offense). **Next NSFW attempt will result in a permanent BAN.**`
+                      : `You were muted for **${muteMins} minutes** in **${guild.name}** by Sacred AI for sending explicit/NSFW imagery.`
+                  )
+                  .catch(() => {});
+              } else {
+                actionTaken = 'warn_no_perm';
+                actionLabel = 'Deleted (Member Not Found for Timeout)';
               }
-            } catch {
+            } catch (muteErr) {
               actionTaken = 'warn_no_perm';
-              actionLabel = 'Deleted (Missing Timeout Permission)';
+              actionLabel = 'Deleted (Missing Timeout Permission / Role Hierarchy)';
+              logActivity(
+                'warn',
+                'bot',
+                `Sacred AI detected NSFW from ${message.author.tag} in '${guild.name}', deleted message but could not timeout: ${redactSecrets(muteErr instanceof Error ? muteErr.message : String(muteErr))}`
+              );
             }
           }
 
           const alertEmbed = {
-            color: 0xdc2626,
-            title: 'Sacred AI · Zero-Tolerance NSFW Violation',
-            description: `<@${message.author.id}> (\`${message.author.tag}\`) sent explicit/NSFW visual media violating server rules.`,
+            color: shouldBan ? 0xdc2626 : 0xf59e0b,
+            title:
+              rules.nsfw_action === 'mute_then_ban' && offenseNumber === 1
+                ? 'Sacred AI · NSFW Warning (1st Offense — Muted)'
+                : 'Sacred AI · Zero-Tolerance NSFW Violation',
+            description:
+              rules.nsfw_action === 'mute_then_ban' && offenseNumber === 1
+                ? `<@${message.author.id}> (\`${message.author.tag}\`) sent explicit/NSFW visual media. **2nd attempt = Permanent BAN.**`
+                : `<@${message.author.id}> (\`${message.author.tag}\`) sent explicit/NSFW visual media violating server rules.`,
             fields: [
               { name: 'Detection', value: verdict.category.replace(/_/g, ' '), inline: true },
               { name: 'Action Taken', value: actionLabel, inline: true },
@@ -953,8 +1126,8 @@ export async function moderateDiscordMessage(
             user_tag: message.author.tag,
             rule_type: 'nsfw_image',
             action_taken: actionTaken,
-            warnings_after: 0,
-            mute_minutes: rules.nsfw_action === 'timeout' ? rules.repeat_mute_minutes : 0,
+            warnings_after: offenseNumber,
+            mute_minutes: appliedMuteMinutes,
             matched_term: verdict.category,
             reason: verdict.reason,
             message_excerpt: message.content || '[Image attachment]',
@@ -1083,23 +1256,23 @@ export async function moderateDiscordMessage(
 
       emitModerationUpdate('mod:strikes', listStrikes());
 
-      let warningTitle = `Warning ${nextWarnings}/${rules.max_warnings} · Bawal Magmura`;
-      let warningBody = `<@${message.author.id}>, bawal magmura dito sa server! Ito ay **Warning ${nextWarnings}/${rules.max_warnings}**. Kapag umabot ka sa **${rules.max_warnings} warnings**, automatic kang **ma-mute ng ${rules.first_mute_minutes} minutes**.`;
+      let warningTitle = `Warning ${nextWarnings}/${rules.max_warnings} · No Profanity Allowed`;
+      let warningBody = `<@${message.author.id}>, profanity is not allowed in this server. This is **Warning ${nextWarnings}/${rules.max_warnings}**. Reaching **${rules.max_warnings} warnings** will automatically **mute you for ${rules.first_mute_minutes} minutes**.`;
       let embedColor = 0xd97706;
 
       if (muteMinutes > 0 && actionTaken !== 'warn_no_perm') {
         embedColor = 0xdc2626;
         if (nextMuteCount === 1) {
           warningTitle = `Warning ${nextWarnings}/${rules.max_warnings} · Muted for ${muteMinutes} Minutes`;
-          warningBody = `<@${message.author.id}>, umabot ka na sa **${rules.max_warnings}/${rules.max_warnings} warnings** dahil sa pagmumura. Na-mute ka ng **${muteMinutes} minutes**.\nKapag inulit mo pa pagkatapos ng mute, automatic **${rules.repeat_mute_minutes} minutes mute** na ang susunod.`;
+          warningBody = `<@${message.author.id}>, you have reached **${rules.max_warnings}/${rules.max_warnings} warnings** for profanity and have been muted for **${muteMinutes} minutes**.\nRepeat offenses after this mute will automatically trigger a **${rules.repeat_mute_minutes}-minute mute**.`;
         } else {
           warningTitle = `Repeat Offense · Muted for ${muteMinutes} Minutes`;
-          warningBody = `<@${message.author.id}>, inulit mo ulit ang pagmumura pagkatapos ng **${rules.max_warnings} warnings**! Na-mute ka ng **${muteMinutes} minutes** (Total Warnings: **${nextWarnings}**).`;
+          warningBody = `<@${message.author.id}>, you violated the no-profanity rule again after **${rules.max_warnings} warnings**. You have been muted for **${muteMinutes} minutes** (Total Warnings: **${nextWarnings}**).`;
         }
       } else if (actionTaken === 'warn_no_perm') {
         embedColor = 0xdc2626;
         warningTitle = `Violation Logged · Cannot Apply ${muteMinutes}m Timeout`;
-        warningBody = `<@${message.author.id}>, bawal magmura dito! (Warning #${nextWarnings}).\n\n**Why mute didn't apply:** ${muteFailHint}`;
+        warningBody = `<@${message.author.id}>, profanity is not allowed in this server (Warning #${nextWarnings}).\n\n**Why mute didn't apply:** ${muteFailHint}`;
       }
 
       const warnEmbed = {
@@ -1166,12 +1339,17 @@ export function buildRulesEmbedPayload(guildName?: string, botName = 'Sacred AI'
   const description =
     rules.rules_description ||
     [
-      `1. **Bawal Magmura** — Mahigpit na ipinagbabawal ang pagmumura (hal. *boang, yaw/yawa, putangina, inamo*).`,
-      `• **${rules.max_warnings} Warnings** bago ma-mute -> sa pang-${rules.max_warnings} warning ay **${rules.first_mute_minutes} minutes mute**.`,
-      `• **Repeat Offense** -> kapag inulit ulit, automatic **${rules.repeat_mute_minutes} minutes mute**.`,
+      `1. **Strict No-Profanity Policy** — Swearing, slurs, and abusive language (English, Filipino, or Bisaya) are strictly prohibited.`,
+      `• **${rules.max_warnings}-Warning Rule:** You receive **${rules.max_warnings} warnings** before a mute. On warning #${rules.max_warnings}, you are automatically **muted for ${rules.first_mute_minutes} minutes**.`,
+      `• **Repeat Offense:** Further profanity after being muted triggers an automatic **${rules.repeat_mute_minutes}-minute mute**.`,
       ``,
-      `2. **Bawal ang Malalaswang Litrato / NSFW (Sacred AI Auto-Ban)**`,
-      `• Automatic made-detect ni **Sacred AI** ang malalaswang katawan ng babae o lalaki o private parts at **automatic BAN** agad sa server.`,
+      `2. **No Explicit / NSFW Images (Sacred AI Guard)**`,
+      `• Explicit nudity, pornography, or exposed private parts are strictly prohibited and automatically deleted by **Sacred AI**.`,
+      rules.nsfw_action === 'mute_then_ban'
+        ? `• **Escalation:** 1st attempt = **${rules.first_mute_minutes}-minute mute** · 2nd attempt = **permanent BAN**.`
+        : rules.nsfw_action === 'ban'
+          ? `• **Zero Tolerance:** Violations result in an **automatic permanent BAN**.`
+          : `• **Enforcement:** Violations are automatically deleted and moderated.`,
     ].join('\n');
 
   return {
@@ -1194,9 +1372,11 @@ export function buildRulesEmbedPayload(guildName?: string, botName = 'Sacred AI'
             value:
               rules.nsfw_action === 'ban'
                 ? 'Sacred AI Detection → Instant Ban'
-                : rules.nsfw_action === 'timeout'
-                  ? `Sacred AI Detection → ${rules.repeat_mute_minutes}m Mute`
-                  : 'Sacred AI Detection → Delete',
+                : rules.nsfw_action === 'mute_then_ban'
+                  ? `1st Offense → ${rules.first_mute_minutes}m Mute · 2nd Offense → Ban`
+                  : rules.nsfw_action === 'timeout'
+                    ? `Sacred AI Detection → ${rules.repeat_mute_minutes}m Mute`
+                    : 'Sacred AI Detection → Delete',
             inline: true,
           },
         ],

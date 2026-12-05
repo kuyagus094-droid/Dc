@@ -15,6 +15,7 @@ import {
   listStrikes,
   resetUserStrike,
   scanImageBufferWithSacredAI,
+  scanImageUrlWithSacredAI,
   updateModerationRules,
 } from '../services/moderationService.ts';
 import { logActivity } from '../services/logService.ts';
@@ -174,21 +175,28 @@ router.post('/test-text', async (req, res) => {
 
 router.post('/test-image', express.json({ limit: '12mb' }), async (req, res) => {
   try {
+    const imageUrl = typeof req.body?.imageUrl === 'string' ? req.body.imageUrl.trim() : '';
     const rawBase64 = typeof req.body?.imageBase64 === 'string' ? req.body.imageBase64.trim() : '';
     const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : 'image/jpeg';
-    if (!rawBase64) {
-      res.status(400).json({ error: 'Please upload an image to scan with Sacred AI.' });
+
+    if (!imageUrl && !rawBase64) {
+      res.status(400).json({ error: 'Please paste a public image URL or upload an image to scan with HasData.' });
       return;
     }
 
-    const stripped = rawBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
-    const buffer = Buffer.from(stripped, 'base64');
-    if (buffer.byteLength === 0 || buffer.byteLength > 10 * 1024 * 1024) {
-      res.status(400).json({ error: 'Image must be non-empty and under 10 MB.' });
-      return;
+    let verdict;
+    if (imageUrl) {
+      verdict = await scanImageUrlWithSacredAI(imageUrl);
+    } else {
+      const stripped = rawBase64.replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+      const buffer = Buffer.from(stripped, 'base64');
+      if (buffer.byteLength === 0 || buffer.byteLength > 10 * 1024 * 1024) {
+        res.status(400).json({ error: 'Image must be non-empty and under 10 MB.' });
+        return;
+      }
+      verdict = await scanImageBufferWithSacredAI(buffer, mimeType);
     }
 
-    const verdict = await scanImageBufferWithSacredAI(buffer, mimeType);
     const rules = getModerationRules();
     res.json({
       ...verdict,

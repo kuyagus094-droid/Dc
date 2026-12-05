@@ -25,11 +25,35 @@ import { logActivity } from '../services/logService.ts';
 import {
   buildRulesEmbedPayload,
   getModerationRules,
+  getUserNsfwOffenseCount,
   getUserStrike,
   moderateDiscordMessage,
+  recordNsfwSlashIncident,
   resetUserStrike,
   scanImageBufferWithSacredAI,
 } from '../services/moderationService.ts';
+import {
+  awardMessageXp,
+  buildRolePanelPayload,
+  buildTicketPanelPayload,
+  checkAntiSpamAndLinks,
+  checkRaidOnMemberJoin,
+  createGiveaway,
+  getLeaderboard,
+  getUserRank,
+  handleCommunityButtonInteraction,
+  listRolePanels,
+} from '../services/communityService.ts';
+import {
+  buildStrangerPanelPayload,
+  getStrangerStats,
+  getUserStrangerState,
+  handleStrangerButtonInteraction,
+  handleStrangerDmMessage,
+  joinStrangerQueue,
+  leaveStrangerChat,
+  nextStranger,
+} from '../services/strangerService.ts';
 import { botRuntime } from './client.ts';
 import {
   findCommandByNameOrAlias,
@@ -761,6 +785,8 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
   client.on('guildMemberAdd', async (member) => {
     try {
       if (member.user.bot) return;
+      const raidCheck = await checkRaidOnMemberJoin(member);
+      if (raidCheck.blocked) return;
       const cfg = getSafeBotConfig();
       if (!cfg.welcome_enabled) return;
 
@@ -919,12 +945,28 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
         adminUserIdsRaw: cfg.admin_user_ids,
       });
       if (modResult.handled) return;
+
+      const shieldBlocked = await checkAntiSpamAndLinks(message, cfg.admin_user_ids);
+      if (shieldBlocked) return;
     } catch (modErr) {
       logActivity('warn', 'bot', 'Moderation check error on messageCreate', modErr);
     }
 
+    awardMessageXp(message).catch((xpErr) => {
+      logActivity('warn', 'bot', 'XP award error', xpErr);
+    });
+
     const configuredPrefix = (cfg.prefix ?? '').trim();
     const allowNoPrefix = Boolean(cfg.allow_no_prefix ?? 1) || configuredPrefix === '';
+
+    if (!message.guildId) {
+      try {
+        const handledByStranger = await handleStrangerDmMessage(message, configuredPrefix);
+        if (handledByStranger) return;
+      } catch (strangerErr) {
+        logActivity('warn', 'bot', 'Stranger chat DM relay error', strangerErr);
+      }
+    }
 
     const botMention = client.user ? `<@${client.user.id}>` : '';
     const botNickMention = client.user ? `<@!${client.user.id}>` : '';
@@ -1079,6 +1121,29 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
           getUserStrike,
           resetUserStrike,
         },
+        community: {
+          getUserRank,
+          getLeaderboard,
+          listRolePanels,
+          buildRolePanelPayload,
+          buildTicketPanelPayload,
+          createGiveaway: (p: {
+            channel_id: string;
+            prize: string;
+            description?: string;
+            duration_minutes: number;
+            winner_count?: number;
+            host_tag?: string;
+          }) => createGiveaway(client, p),
+        },
+        stranger: {
+          join: (userId: string, guildId?: string) => joinStrangerQueue(client, userId, guildId || ''),
+          next: (userId: string, guildId?: string) => nextStranger(client, userId, guildId || ''),
+          leave: (userId: string) => leaveStrangerChat(client, userId, false),
+          getStats: getStrangerStats,
+          getState: getUserStrangerState,
+          buildPanelPayload: buildStrangerPanelPayload,
+        },
         ...buildWelcomeHelper(cfg),
         reply: async (payload: ReplyPayload) => {
           if (typeof payload === 'string') {
@@ -1128,6 +1193,20 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
   });
 
   client.on('interactionCreate', async (interaction: Interaction) => {
+    if (interaction.isButton()) {
+      try {
+        const handledStranger = await handleStrangerButtonInteraction(interaction);
+        if (!handledStranger) {
+          await handleCommunityButtonInteraction(interaction);
+        }
+      } catch (btnErr) {
+        logActivity('warn', 'bot', 'Button interaction failed', btnErr);
+        if (!interaction.replied && !interaction.deferred) {
+          await interaction.reply({ content: 'Something went wrong processing that button.', ephemeral: true }).catch(() => {});
+        }
+      }
+      return;
+    }
     if (!interaction.isChatInputCommand()) return;
     const cfg = getSafeBotConfig();
     const cmd = findCommandByNameOrAlias(interaction.commandName);
@@ -1211,19 +1290,68 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
               img.mimeType || 'image/jpeg'
             );
             if (verdict.isExplicitNsfw) {
-              if (modRules.nsfw_action === 'ban') {
+              const offenseNumber = getUserNsfwOffenseCount(interaction.guild.id, interaction.user.id) + 1;
+              const shouldBan =
+                modRules.nsfw_action === 'ban' ||
+                (modRules.nsfw_action === 'mute_then_ban' && offenseNumber >= 2);
+              const shouldMute =
+                modRules.nsfw_action === 'timeout' ||
+                (modRules.nsfw_action === 'mute_then_ban' && offenseNumber === 1);
+
+              let actionTaken = 'delete_only';
+              let muteMinutes = 0;
+
+              if (shouldBan) {
                 await interaction.guild.members
                   .ban(interaction.user.id, {
                     deleteMessageSeconds: 3600,
-                    reason: `Sacred AI NSFW Guard (slash): ${verdict.category}`,
+                    reason: `Sacred AI NSFW Guard (slash, offense #${offenseNumber}): ${verdict.category}`,
                   })
-                  .catch(() => {});
-              } else if (modRules.nsfw_action === 'timeout') {
+                  .then(() => {
+                    actionTaken = 'ban';
+                  })
+                  .catch(() => {
+                    actionTaken = 'warn_no_perm';
+                  });
+              } else if (shouldMute) {
+                const mins =
+                  modRules.nsfw_action === 'mute_then_ban'
+                    ? modRules.first_mute_minutes || 2
+                    : modRules.repeat_mute_minutes;
                 const m = await interaction.guild.members.fetch(interaction.user.id).catch(() => null);
-                await m?.timeout(modRules.repeat_mute_minutes * 60 * 1000, 'Sacred AI NSFW Guard (slash)').catch(() => {});
+                await m
+                  ?.timeout(mins * 60 * 1000, `Sacred AI NSFW Guard (slash, offense #${offenseNumber})`)
+                  .then(() => {
+                    actionTaken = `mute_${mins}m`;
+                    muteMinutes = mins;
+                  })
+                  .catch(() => {
+                    actionTaken = 'warn_no_perm';
+                  });
               }
+
+              recordNsfwSlashIncident({
+                guildId: interaction.guild.id,
+                guildName: interaction.guild.name,
+                channelId: interaction.channelId,
+                channelName:
+                  interaction.channel && 'name' in interaction.channel && interaction.channel.name
+                    ? interaction.channel.name
+                    : interaction.channelId,
+                userId: interaction.user.id,
+                userTag: interaction.user.tag,
+                actionTaken,
+                offenseNumber,
+                muteMinutes,
+                category: verdict.category,
+                reason: verdict.reason,
+              });
+
               await interaction.reply({
-                content: `Sacred AI blocked your image attachment (${verdict.reason}).`,
+                content:
+                  modRules.nsfw_action === 'mute_then_ban' && offenseNumber === 1
+                    ? `Sacred AI blocked your image attachment and muted you for ${modRules.first_mute_minutes || 2} minutes (1st offense). Next NSFW attempt = permanent ban.`
+                    : `Sacred AI blocked your image attachment (${verdict.reason}).`,
                 ephemeral: true,
               });
               return;
@@ -1264,6 +1392,29 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
           buildRulesEmbedPayload,
           getUserStrike,
           resetUserStrike,
+        },
+        community: {
+          getUserRank,
+          getLeaderboard,
+          listRolePanels,
+          buildRolePanelPayload,
+          buildTicketPanelPayload,
+          createGiveaway: (p: {
+            channel_id: string;
+            prize: string;
+            description?: string;
+            duration_minutes: number;
+            winner_count?: number;
+            host_tag?: string;
+          }) => createGiveaway(client, p),
+        },
+        stranger: {
+          join: (userId: string, guildId?: string) => joinStrangerQueue(client, userId, guildId || ''),
+          next: (userId: string, guildId?: string) => nextStranger(client, userId, guildId || ''),
+          leave: (userId: string) => leaveStrangerChat(client, userId, false),
+          getStats: getStrangerStats,
+          getState: getUserStrangerState,
+          buildPanelPayload: buildStrangerPanelPayload,
         },
         ...buildWelcomeHelper(cfg),
         reply: sendSlashReply,

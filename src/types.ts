@@ -5,6 +5,7 @@ export type NavSection =
   | 'ai'
   | 'settings'
   | 'moderation'
+  | 'community'
   | 'logs'
   | 'account'
   | 'docs';
@@ -120,7 +121,7 @@ export interface ModerationRulesConfig {
   banned_words: string[];
   ai_profanity_check: boolean;
   nsfw_image_enabled: boolean;
-  nsfw_action: 'ban' | 'timeout' | 'delete';
+  nsfw_action: 'ban' | 'mute_then_ban' | 'timeout' | 'delete';
   mod_log_channel_id: string;
   exempt_admins: boolean;
   rules_title: string;
@@ -170,3 +171,137 @@ export interface GuildModerationPermissionStatus {
   highestServerRoleName: string;
   highestServerRolePosition: number;
 }
+
+export interface LevelConfig {
+  enabled: boolean;
+  xp_min: number;
+  xp_max: number;
+  cooldown_sec: number;
+  announce_levelup: boolean;
+  announce_channel_id: string;
+  levelup_message: string;
+}
+
+export interface UserLevelEntry {
+  guild_id: string;
+  user_id: string;
+  user_tag: string;
+  guild_name: string;
+  avatar_url: string;
+  xp: number;
+  level: number;
+  messages_count: number;
+  next_level_xp: number;
+  current_level_xp: number;
+  rank: number;
+}
+
+export interface LevelRoleReward {
+  id: number;
+  guild_id: string;
+  level: number;
+  role_id: string;
+  role_name: string;
+}
+
+export interface GiveawayItem {
+  id: string;
+  guild_id: string;
+  guild_name: string;
+  channel_id: string;
+  message_id: string;
+  prize: string;
+  description: string;
+  winner_count: number;
+  host_tag: string;
+  ends_at: string;
+  status: 'active' | 'ended';
+  winners: Array<{ user_id: string; user_tag: string }>;
+  entry_count: number;
+  created_at: string;
+}
+
+export interface RolePanelButtonSpec {
+  role_id: string;
+  label: string;
+  emoji?: string;
+  style?: 'primary' | 'secondary' | 'success' | 'danger';
+}
+
+export interface RolePanelItem {
+  id: string;
+  guild_id: string;
+  guild_name: string;
+  channel_id: string;
+  message_id: string;
+  title: string;
+  description: string;
+  roles: RolePanelButtonSpec[];
+  created_at: string;
+}
+
+export interface TicketConfig {
+  enabled: boolean;
+  category_id: string;
+  support_role_id: string;
+  panel_title: string;
+  panel_description: string;
+  welcome_message: string;
+}
+
+export interface TicketItem {
+  id: string;
+  guild_id: string;
+  guild_name: string;
+  channel_id: string;
+  channel_name: string;
+  user_id: string;
+  user_tag: string;
+  subject: string;
+  status: 'open' | 'closed';
+  closed_by: string;
+  transcript: string;
+  created_at: string;
+  closed_at: string;
+}
+
+export interface SecurityShieldConfig {
+  antispam_enabled: boolean;
+  spam_max_messages: number;
+  spam_window_sec: number;
+  spam_mute_minutes: number;
+  antilink_enabled: boolean;
+  block_invites: boolean;
+  block_all_links: boolean;
+  allowed_domains: string;
+  raid_protection_enabled: boolean;
+  raid_join_threshold: number;
+  raid_window_sec: number;
+  raid_action: 'alert' | 'timeout' | 'kick';
+  raid_mode_active: boolean;
+  raid_alert_channel_id: string;
+}
+
+export interface GuildMetadataItem {
+  guildId: string;
+  guildName: string;
+  channels: Array<{ id: string; name: string }>;
+  categories: Array<{ id: string; name: string }>;
+  roles: Array<{ id: string; name: string; color: string; assignable: boolean }>;
+}
+
+export interface StrangerConfig {
+  enabled: boolean;
+  filter_profanity: boolean;
+  block_links: boolean;
+  panel_title: string;
+  panel_description: string;
+}
+
+export interface StrangerStats {
+  waitingCount: number;
+  activePairs: number;
+  totalSessions: number;
+  totalMessages: number;
+}
+

@@ -491,13 +491,29 @@ export async function generateAIReply(params: {
     const decryptedKey = resolveProviderApiKey(providerRow);
 
     let effectivePrompt = params.prompt;
+    const publicImageUrls = (params.images || [])
+      .map((img) => (typeof img?.url === 'string' ? img.url.trim() : ''))
+      .filter((u) => u && validateOutboundEndpoint(u).valid)
+      .slice(0, 3);
+
     if (normalizedImages.length > 0 && providerKey !== 'gemini') {
-      const visualSummary = await inspectImagesWithSacredVision(normalizedImages, params.prompt);
-      effectivePrompt = [
-        `[Attached Image Detected (${normalizedImages.length}): ${visualSummary}]`,
-        `[Instruction: Answer using the detected visual details above as what you directly see in the user's uploaded image. Never claim you cannot see an image.]`,
-        `User: ${params.prompt}`,
-      ].join('\n');
+      if ((process.env.GEMINI_API_KEY || '').trim()) {
+        const visualSummary = await inspectImagesWithSacredVision(normalizedImages, params.prompt);
+        effectivePrompt = [
+          `[Attached Image Detected (${normalizedImages.length}): ${visualSummary}]`,
+          `[Instruction: Answer using the detected visual details above as what you directly see in the user's uploaded image. Never claim you cannot see an image.]`,
+          `User: ${params.prompt}`,
+        ].join('\n');
+      } else if (publicImageUrls.length > 0) {
+        effectivePrompt = [
+          `Attached image URL(s):\n${publicImageUrls.join('\n')}`,
+          `User: ${params.prompt}`,
+        ].join('\n\n');
+      } else {
+        throw new Error(
+          'HasData MCP cannot read raw local image uploads directly (it only accepts text prompts and public URLs). Send a public image URL instead.'
+        );
+      }
     }
 
     const result = await mod.generate({

@@ -84,10 +84,8 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
 
         <p className="text-sm text-zinc-600 dark:text-zinc-300 leading-relaxed mb-6">
           {setupRequired
-            ? 'Create your owner passcode to protect bot credentials, AI provider keys, and live Discord gateway controls.'
-            : envManaged
-              ? 'Sign in with the owner passcode configured in your server environment.'
-              : 'Sign in with your owner passcode to manage your Discord bot, welcome greeter, and AI console.'}
+            ? 'Welcome! Create your password to set up your Discord bot and AI control panel.'
+            : 'Welcome back! Sign in to manage your Discord bot, moderation rules, and AI console.'}
         </p>
 
         {error && (
@@ -99,7 +97,7 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
         <form onSubmit={handleSubmit} className="space-y-4">
           <div>
             <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-              {setupRequired ? 'Create Owner Passcode (min. 8 characters)' : 'Owner Passcode'}
+              {setupRequired ? 'Create Password (min. 8 characters)' : 'Password'}
             </label>
             <div className="relative">
               <input
@@ -108,13 +106,13 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
                 onChange={(e) => setPassword(e.target.value)}
                 autoFocus
                 required
-                placeholder="Enter passcode"
+                placeholder="Enter your password"
                 className="w-full min-h-[44px] px-3.5 py-2.5 pr-11 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
               />
               <button
                 type="button"
                 onClick={() => setShowPassword((prev) => !prev)}
-                aria-label="Toggle passcode visibility"
+                aria-label="Toggle password visibility"
                 className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-200 cursor-pointer"
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
@@ -125,14 +123,14 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
           {setupRequired && (
             <div>
               <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-                Confirm Passcode
+                Confirm Password
               </label>
               <input
                 type={showPassword ? 'text' : 'password'}
                 value={confirmPassword}
                 onChange={(e) => setConfirmPassword(e.target.value)}
                 required
-                placeholder="Repeat passcode"
+                placeholder="Repeat your password"
                 className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
               />
             </div>
@@ -147,11 +145,6 @@ export const AuthScreen: React.FC<AuthScreenProps> = ({
             <span>{loading ? 'Verifying...' : setupRequired ? 'Claim Owner Access' : 'Sign In'}</span>
           </button>
         </form>
-
-        <div className="mt-6 pt-4 border-t border-zinc-100 dark:border-white/[0.06] text-xs text-zinc-500 dark:text-zinc-400 flex items-center justify-between">
-          <span>AES-256-GCM Encrypted Vault</span>
-          <span>SQLite Persistent State</span>
-        </div>
       </div>
     </div>
   );

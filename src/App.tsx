@@ -12,6 +12,7 @@ import {
   Moon,
   Search,
   ShieldAlert,
+  Sparkles,
   Sun,
   Terminal,
   UserCog,
@@ -34,6 +35,7 @@ import { CommandsView } from './components/CommandsView';
 import { AIConfigView } from './components/AIConfigView';
 import { BotSettingsView } from './components/BotSettingsView';
 import { ModerationView } from './components/ModerationView';
+import { CommunityHubView } from './components/CommunityHubView';
 import { LogsView } from './components/LogsView';
 import { AccountSettingsView } from './components/AccountSettingsView';
 import { DocumentationView } from './components/DocumentationView';
@@ -58,6 +60,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { id: 'settings', label: 'Bot Settings', icon: Bot, badge: 'welcome' },
       { id: 'moderation', label: 'Moderation & Rules', icon: ShieldAlert },
+      { id: 'community', label: 'Community & Shield', icon: Sparkles },
       { id: 'logs', label: 'Activity Logs', icon: Activity },
     ],
   },
@@ -685,6 +688,14 @@ export default function App() {
             />
           )}
 
+          {activeNav === 'community' && (
+            <CommunityHubView
+              token={token}
+              botStatus={botStatus}
+              onUnauthorized={handleUnauthorized}
+            />
+          )}
+
           {activeNav === 'logs' && (
             <LogsView
               token={token}
@@ -706,6 +717,16 @@ export default function App() {
               dark={dark}
               onToggleTheme={() => setDark((d) => !d)}
               onLogout={handleLogout}
+              onDatabaseReset={() => {
+                apiRequest<{ logs: ActivityLog[] }>('/api/logs?limit=150', {
+                  token,
+                  onUnauthorized: handleUnauthorized,
+                }).then((d) => setLogs(d.logs));
+                apiRequest<{ commands: CommandSummary[] }>('/api/commands', {
+                  token,
+                  onUnauthorized: handleUnauthorized,
+                }).then((d) => setCommands(d.commands));
+              }}
               onUnauthorized={handleUnauthorized}
             />
           )}
