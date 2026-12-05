@@ -23,7 +23,7 @@ const SETUP_SECTIONS = [
   },
   {
     title: '06. Connect & Test Commands',
-    body: 'Click Start Bot in Dashboard or Bot Settings. Test AI commands (`/gpt`, `/sacred`, `/clear`), community tools (`/welcome`, `/poll`, `/announce`, `/avatar`), and utilities (`/translate`, `/summarize`, `/help`) in Discord.',
+    body: 'Click Start Bot in Dashboard or Bot Settings. Test AI commands (`/gpt`, `/sacred`, `/clear`), community tools (`/welcome`, `/poll`, `/announce`), and utilities (`/userinfo`, `/help`) in Discord.',
   },
   {
     title: '07. Add Modular Commands',

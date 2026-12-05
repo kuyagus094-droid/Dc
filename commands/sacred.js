@@ -1,25 +1,45 @@
 export default {
   name: 'sacred',
-  description: 'Ask Sacred AI a question with per-channel conversation memory.',
+  description: 'Ask Sacred AI (custom persona & image detection powered by HasData).',
   aliases: ['ai', 'ask', 'chat'],
-  usage: '!sacred <your prompt>',
+  usage: '!sacred <your prompt> (optional image attachment)',
   category: 'ai',
+  slashOptions: [
+    {
+      name: 'prompt',
+      description: 'Question or prompt for Sacred AI',
+      type: 'string',
+      required: false,
+    },
+    {
+      name: 'image',
+      description: 'Optional image attachment for Sacred AI to inspect',
+      type: 'attachment',
+      required: false,
+    },
+  ],
   async execute(ctx) {
-    const prompt = ctx.args.join(' ').trim();
-    if (!prompt) {
-      await ctx.reply(`Please provide a prompt. Example: \`${ctx.botConfig.prefix}sacred Explain Discord intents.\``);
+    const rawPrompt = (ctx.interaction?.options?.getString('prompt') || ctx.args.join(' ')).trim();
+    const images = Array.isArray(ctx.images) ? ctx.images : [];
+
+    if (!rawPrompt && images.length === 0) {
+      const hint = ctx.botConfig.prefix ? `${ctx.botConfig.prefix}sacred` : 'sacred';
+      await ctx.reply(`Please provide a prompt or attach an image. Example: \`${hint} ano tong image na to?\``);
       return;
     }
 
+    const prompt = rawPrompt || 'Identify and describe everything visible in this attached image clearly.';
+
     await ctx.sendTyping();
 
-    const scope = `${ctx.guildId || 'dm'}:${ctx.channelId}:${ctx.authorId}`;
+    const scope = `sacred:${ctx.guildId || 'dm'}:${ctx.channelId}:${ctx.authorId}`;
     const result = await ctx.aiService.chat({
       source: 'discord',
       channelOrUserId: scope,
-      title: `Discord · ${ctx.authorTag}`,
+      title: `Sacred AI · ${ctx.authorTag}`,
       prompt,
-      providerOverride: 'gemini',
+      images,
+      providerOverride: 'sacred_hasdata',
     });
 
     const text = result.reply || 'No response returned by Sacred AI.';

@@ -4,6 +4,7 @@ export type NavSection =
   | 'commands'
   | 'ai'
   | 'settings'
+  | 'moderation'
   | 'logs'
   | 'account'
   | 'docs';
@@ -13,6 +14,7 @@ export type BotConnectionState = 'offline' | 'connecting' | 'online' | 'reconnec
 export interface BotConfig {
   bot_name: string;
   prefix: string;
+  allow_no_prefix: boolean;
   application_id: string;
   ai_provider: string;
   auto_reconnect: boolean;
@@ -23,7 +25,9 @@ export interface BotConfig {
   welcome_channel_id: string;
   welcome_message: string;
   welcome_dm_enabled: boolean;
+  welcome_video_url: string;
   status_text: string;
+  admin_user_ids: string;
   has_token: boolean;
   token_source: 'vault' | 'env' | 'none';
   token_hint: string;
@@ -55,6 +59,7 @@ export interface CommandSummary {
   usage: string;
   category: string;
   enabled: boolean;
+  admin_only: boolean;
   usage_count: number;
   last_used_at: string | null;
 }
@@ -104,4 +109,64 @@ export interface ActivityLog {
   message: string;
   details: string;
   created_at: string;
+}
+
+export interface ModerationRulesConfig {
+  enabled: boolean;
+  profanity_enabled: boolean;
+  max_warnings: number;
+  first_mute_minutes: number;
+  repeat_mute_minutes: number;
+  banned_words: string[];
+  ai_profanity_check: boolean;
+  nsfw_image_enabled: boolean;
+  nsfw_action: 'ban' | 'timeout' | 'delete';
+  mod_log_channel_id: string;
+  exempt_admins: boolean;
+  rules_title: string;
+  rules_description: string;
+  updated_at: string;
+}
+
+export interface ModerationStrike {
+  guild_id: string;
+  user_id: string;
+  user_tag: string;
+  guild_name: string;
+  warnings: number;
+  mute_count: number;
+  last_muted_until: string;
+  last_reason: string;
+  updated_at: string;
+}
+
+export interface ModerationIncident {
+  id: number;
+  guild_id: string;
+  guild_name: string;
+  channel_id: string;
+  channel_name: string;
+  user_id: string;
+  user_tag: string;
+  rule_type: 'profanity' | 'nsfw_image';
+  action_taken: string;
+  warnings_after: number;
+  mute_minutes: number;
+  matched_term: string;
+  reason: string;
+  message_excerpt: string;
+  created_at: string;
+}
+
+export interface GuildModerationPermissionStatus {
+  guildId: string;
+  guildName: string;
+  manageMessages: boolean;
+  moderateMembers: boolean;
+  banMembers: boolean;
+  administrator: boolean;
+  botRoleName: string;
+  botRolePosition: number;
+  highestServerRoleName: string;
+  highestServerRolePosition: number;
 }

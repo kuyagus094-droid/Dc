@@ -1,6 +1,7 @@
 import crypto from 'crypto';
 import path from 'path';
 import { pathToFileURL } from 'url';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { db } from '../config/database.ts';
 import { validateOutboundEndpoint } from '../middleware/validation.ts';
 import { decryptSecret, encryptSecret, maskSecretHint, redactSecrets } from './credentialService.ts';
@@ -36,6 +37,19 @@ export interface SafeProviderConfig {
   updated_at: string;
 }
 
+export interface AIImageInput {
+  url?: string;
+  base64?: string;
+  mimeType?: string;
+  filename?: string;
+}
+
+interface NormalizedImage {
+  base64: string;
+  mimeType: string;
+  filename?: string;
+}
+
 interface ProviderModule {
   key: string;
   name: string;
@@ -46,16 +60,137 @@ interface ProviderModule {
     systemPrompt: string;
     history: Array<{ role: string; content: string }>;
     prompt: string;
+    images?: NormalizedImage[];
     maxTokens: number;
     temperature: number;
     timeoutMs: number;
   }) => Promise<{ text: string; model: string; tokensUsed?: number }>;
 }
 
+const MAX_AI_IMAGE_BYTES = 10 * 1024 * 1024;
+
+async function normalizeAIImages(images?: AIImageInput[]): Promise<NormalizedImage[]> {
+  if (!Array.isArray(images) || images.length === 0) return [];
+  const results: NormalizedImage[] = [];
+
+  for (const item of images.slice(0, 3)) {
+    if (!item) continue;
+    const hintMime =
+      item.mimeType && item.mimeType.startsWith('image/')
+        ? item.mimeType.split(';')[0]
+        : 'image/jpeg';
+
+    if (typeof item.base64 === 'string' && item.base64.trim()) {
+      const stripped = item.base64.trim().replace(/^data:image\/[a-zA-Z0-9.+-]+;base64,/, '');
+      const buf = Buffer.from(stripped, 'base64');
+      if (buf.byteLength > 0 && buf.byteLength <= MAX_AI_IMAGE_BYTES) {
+        results.push({
+          base64: buf.toString('base64'),
+          mimeType: hintMime,
+          filename: item.filename,
+        });
+      }
+      continue;
+    }
+
+    if (typeof item.url === 'string' && item.url.trim()) {
+      const cleanUrl = item.url.trim();
+      const check = validateOutboundEndpoint(cleanUrl);
+      if (!check.valid) continue;
+
+      try {
+        const res = await fetch(cleanUrl, {
+          method: 'GET',
+          signal: AbortSignal.timeout(12000),
+          headers: { 'User-Agent': 'SacredAIImageFetcher/1.0' },
+        });
+        if (!res.ok) continue;
+        const ct = (res.headers.get('content-type') || '').toLowerCase();
+        if (ct && !ct.startsWith('image/') && !ct.includes('octet-stream')) continue;
+        const ab = await res.arrayBuffer();
+        if (ab.byteLength === 0 || ab.byteLength > MAX_AI_IMAGE_BYTES) continue;
+        const resolvedMime = ct.startsWith('image/') ? ct.split(';')[0] : hintMime;
+        results.push({
+          base64: Buffer.from(ab).toString('base64'),
+          mimeType: resolvedMime,
+          filename: item.filename,
+        });
+      } catch {
+        // skip unreachable image URL
+      }
+    }
+  }
+
+  return results;
+}
+
+async function inspectImagesWithSacredVision(
+  images: NormalizedImage[],
+  userPrompt: string
+): Promise<string> {
+  const apiKey = (process.env.GEMINI_API_KEY || '').trim();
+  if (!apiKey) {
+    throw new Error(
+      'Image vision requires GEMINI_API_KEY in Settings > Secrets so Sacred AI can read uploaded images before sending context to HasData.'
+    );
+  }
+
+  const ai = new GoogleGenAI({
+    apiKey,
+    httpOptions: {
+      headers: {
+        'User-Agent': 'aistudio-build',
+      },
+    },
+  });
+
+  const parts: Array<
+    | { inlineData: { mimeType: string; data: string } }
+    | { text: string }
+  > = images.map((img) => ({
+    inlineData: {
+      mimeType: img.mimeType || 'image/jpeg',
+      data: img.base64,
+    },
+  }));
+
+  parts.push({
+    text: `Inspect the attached image(s) accurately for a downstream assistant answering: "${userPrompt.slice(0, 240)}". List: (1) what game/app/website/scene/subject it shows, (2) exact readable on-screen text/OCR, buttons, titles, and UI labels, (3) characters, vehicles, objects, colors, and layout. Be strictly factual, concise, and under 580 characters.`,
+  });
+
+  const response = await ai.models.generateContent({
+    model: 'gemini-4-hydrogen',
+    contents: { parts },
+    config: {
+      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+      systemInstruction:
+        'You are Sacred AI Visual Detector. Extract dense, strictly factual visual details and exact OCR text from uploaded images so the Sacred HasData assistant can answer accurately. Never hallucinate unseen details.',
+    },
+  });
+
+  const blockReason = String(response.promptFeedback?.blockReason || '').toUpperCase();
+  const finishReason = String(response.candidates?.[0]?.finishReason || '').toUpperCase();
+  if (
+    blockReason.includes('SAFETY') ||
+    blockReason.includes('PROHIBITED') ||
+    finishReason.includes('SAFETY') ||
+    finishReason.includes('IMAGE_SAFETY')
+  ) {
+    throw new Error('Attached image was blocked by Sacred AI visual safety filter.');
+  }
+
+  const summary = (response.text || '').replace(/\s+/g, ' ').trim();
+  if (!summary) {
+    throw new Error('Sacred AI visual detector could not extract details from the attached image.');
+  }
+
+  return summary.slice(0, 620);
+}
+
 const PROVIDERS_DIR = path.resolve(process.cwd(), 'providers');
 
 async function loadProviderModule(providerKey: string): Promise<ProviderModule> {
-  const safeKeys = ['gemini', 'openai', 'anthropic', 'grok', 'custom', 'chatgpt_mcp'];
+  const safeKeys = ['gemini', 'custom', 'chatgpt_mcp', 'sacred_hasdata'];
   if (!safeKeys.includes(providerKey)) {
     throw new Error(`Unsupported AI provider: ${providerKey}`);
   }
@@ -67,16 +202,33 @@ async function loadProviderModule(providerKey: string): Promise<ProviderModule> 
   return mod.default as ProviderModule;
 }
 
+function resolveProviderApiKey(providerRow: ProviderConfigRow): string {
+  const ownKey = decryptSecret(providerRow.api_key_encrypted);
+  if (ownKey) return ownKey;
+
+  if (providerRow.provider_key === 'sacred_hasdata') {
+    const gptRow = db
+      .prepare('SELECT api_key_encrypted FROM ai_providers WHERE provider_key = ?')
+      .get('chatgpt_mcp') as Pick<ProviderConfigRow, 'api_key_encrypted'> | undefined;
+    const sharedKey = gptRow?.api_key_encrypted ? decryptSecret(gptRow.api_key_encrypted) : '';
+    if (sharedKey) return sharedKey;
+  }
+
+  return '';
+}
+
 export function listProvidersSafe(): SafeProviderConfig[] {
   const rows = db.prepare('SELECT * FROM ai_providers ORDER BY rowid ASC').all() as ProviderConfigRow[];
+  const gptRow = rows.find((r) => r.provider_key === 'chatgpt_mcp');
+  const hasSharedHasDataKey = Boolean(gptRow && decryptSecret(gptRow.api_key_encrypted));
+
   return rows.map((row) => {
     const decrypted = decryptSecret(row.api_key_encrypted);
     const envAvailable =
       (row.provider_key === 'gemini' && Boolean(process.env.GEMINI_API_KEY?.trim())) ||
-      (row.provider_key === 'openai' && Boolean(process.env.OPENAI_API_KEY?.trim())) ||
-      (row.provider_key === 'anthropic' && Boolean(process.env.ANTHROPIC_API_KEY?.trim())) ||
-      (row.provider_key === 'grok' && Boolean(process.env.XAI_API_KEY?.trim())) ||
-      (row.provider_key === 'chatgpt_mcp' && Boolean(process.env.HASDATA_API_KEY?.trim()));
+      (row.provider_key === 'chatgpt_mcp' && Boolean(process.env.HASDATA_API_KEY?.trim())) ||
+      (row.provider_key === 'sacred_hasdata' &&
+        (Boolean(process.env.HASDATA_API_KEY?.trim()) || hasSharedHasDataKey));
 
     return {
       provider_key: row.provider_key,
@@ -233,6 +385,7 @@ export async function generateAIReply(params: {
   channelOrUserId?: string;
   title?: string;
   prompt: string;
+  images?: AIImageInput[];
   providerOverride?: string;
 }): Promise<{
   conversationId: string;
@@ -247,8 +400,13 @@ export async function generateAIReply(params: {
   const botCfg = db.prepare('SELECT ai_provider FROM bot_config WHERE id = 1').get() as {
     ai_provider: string;
   };
-  const rawProviderKey = params.providerOverride || botCfg?.ai_provider || 'gemini';
-  const providerKey = rawProviderKey === 'sacred' ? 'gemini' : rawProviderKey;
+  const rawProviderKey = params.providerOverride || botCfg?.ai_provider || 'chatgpt_mcp';
+  const providerKey =
+    rawProviderKey === 'sacred'
+      ? 'sacred_hasdata'
+      : rawProviderKey === 'gemini'
+        ? 'chatgpt_mcp'
+        : rawProviderKey;
 
   let providerRow = db
     .prepare('SELECT * FROM ai_providers WHERE provider_key = ?')
@@ -303,12 +461,18 @@ export async function generateAIReply(params: {
     .all(conv.id) as Array<{ role: string; content: string }>;
   historyRows.reverse();
 
+  const normalizedImages = await normalizeAIImages(params.images);
+  const storedUserContent =
+    normalizedImages.length > 0
+      ? `[${normalizedImages.length} image${normalizedImages.length > 1 ? 's' : ''} attached]\n${params.prompt}`
+      : params.prompt;
+
   // Save user message
   const userMessageId = crypto.randomUUID();
   db.prepare(`
     INSERT INTO messages (id, conversation_id, role, content)
     VALUES (?, ?, 'user', ?)
-  `).run(userMessageId, conv.id, params.prompt);
+  `).run(userMessageId, conv.id, storedUserContent);
 
   // Update conversation title if it was default 'New Conversation'
   if (conv.title === 'New Conversation' && params.source === 'web') {
@@ -324,7 +488,17 @@ export async function generateAIReply(params: {
   const start = Date.now();
   try {
     const mod = await loadProviderModule(providerKey);
-    const decryptedKey = decryptSecret(providerRow.api_key_encrypted);
+    const decryptedKey = resolveProviderApiKey(providerRow);
+
+    let effectivePrompt = params.prompt;
+    if (normalizedImages.length > 0 && providerKey !== 'gemini') {
+      const visualSummary = await inspectImagesWithSacredVision(normalizedImages, params.prompt);
+      effectivePrompt = [
+        `[Attached Image Detected (${normalizedImages.length}): ${visualSummary}]`,
+        `[Instruction: Answer using the detected visual details above as what you directly see in the user's uploaded image. Never claim you cannot see an image.]`,
+        `User: ${params.prompt}`,
+      ].join('\n');
+    }
 
     const result = await mod.generate({
       apiKey: decryptedKey,
@@ -332,7 +506,8 @@ export async function generateAIReply(params: {
       model: providerRow.model_name,
       systemPrompt: providerRow.system_prompt,
       history: historyRows,
-      prompt: params.prompt,
+      prompt: effectivePrompt,
+      images: normalizedImages,
       maxTokens: providerRow.max_tokens,
       temperature: providerRow.temperature,
       timeoutMs: providerRow.timeout_ms,
@@ -396,7 +571,7 @@ export async function testProviderConnection(providerKey: string): Promise<{
 
   const start = Date.now();
   const mod = await loadProviderModule(providerKey);
-  const decryptedKey = decryptSecret(providerRow.api_key_encrypted);
+  const decryptedKey = resolveProviderApiKey(providerRow);
   const result = await mod.generate({
     apiKey: decryptedKey,
     endpoint: providerRow.api_endpoint,

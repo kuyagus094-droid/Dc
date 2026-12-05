@@ -117,12 +117,14 @@ export async function generateCommandFromPrompt(params: {
     ? `Update or refine this existing Discord command module according to the user's request.\n\nUser request:\n${params.prompt.trim()}\n\nCurrent command code:\n${params.currentCode.trim()}`
     : `Create a new Discord bot command module for this user request:\n${params.prompt.trim()}`;
 
-  const requestedProvider = params.providerKey?.trim() || 'gemini';
+  const requestedProvider =
+    params.providerKey?.trim() ||
+    (botCfg?.ai_provider && botCfg.ai_provider !== 'gemini' ? botCfg.ai_provider : 'chatgpt_mcp');
 
   let parsed: Record<string, unknown>;
-  let usedModel = 'gemini-4-hydrogen';
+  let usedModel = 'gpt-auto';
 
-  if (requestedProvider === 'gemini' || !requestedProvider) {
+  if (requestedProvider === 'gemini') {
     const geminiRow = db
       .prepare('SELECT api_key_encrypted, model_name FROM ai_providers WHERE provider_key = ?')
       .get('gemini') as Pick<ProviderConfigRow, 'api_key_encrypted' | 'model_name'> | undefined;
@@ -204,7 +206,13 @@ export async function generateCommandFromPrompt(params: {
     const mod = (await import(pathToFileURL(modPath).href)).default as {
       generate: (args: Record<string, unknown>) => Promise<{ text: string; model: string }>;
     };
-    const decryptedKey = decryptSecret(providerRow.api_key_encrypted);
+    let decryptedKey = decryptSecret(providerRow.api_key_encrypted);
+    if (!decryptedKey && requestedProvider === 'sacred_hasdata') {
+      const gptRow = db
+        .prepare('SELECT api_key_encrypted FROM ai_providers WHERE provider_key = ?')
+        .get('chatgpt_mcp') as Pick<ProviderConfigRow, 'api_key_encrypted'> | undefined;
+      decryptedKey = gptRow?.api_key_encrypted ? decryptSecret(gptRow.api_key_encrypted) : '';
+    }
 
     const jsonPrompt = `${userTask}\n\nRespond ONLY with a valid JSON object containing keys: name, description, aliases (array of strings), category (ai|community|utility|custom), usage, summary, and code (complete ES module starting with export default). Do not wrap JSON in markdown fences.`;
     const res = await mod.generate({

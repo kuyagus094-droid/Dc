@@ -8,7 +8,7 @@ import { logActivity } from '../services/logService.ts';
 export interface SlashOptionSpec {
   name: string;
   description: string;
-  type: 'string' | 'user' | 'channel' | 'boolean' | 'integer';
+  type: 'string' | 'user' | 'channel' | 'boolean' | 'integer' | 'attachment';
   required?: boolean;
   choices?: Array<{ name: string; value: string }>;
 }
@@ -19,6 +19,7 @@ export interface CommandModule {
   aliases?: string[];
   usage?: string;
   category?: string;
+  adminOnly?: boolean;
   slashOptions?: SlashOptionSpec[];
   execute: (ctx: unknown) => Promise<void>;
 }
@@ -32,6 +33,7 @@ export interface LoadedCommand {
   category: string;
   slashOptions: SlashOptionSpec[];
   enabled: boolean;
+  admin_only: boolean;
   usage_count: number;
   last_used_at: string | null;
   module: CommandModule;
@@ -63,8 +65,8 @@ export async function loadCommands(): Promise<LoadedCommand[]> {
   registry.clear();
 
   const upsertCfg = db.prepare(`
-    INSERT OR IGNORE INTO commands_config (name, enabled, usage_count)
-    VALUES (?, 1, 0)
+    INSERT OR IGNORE INTO commands_config (name, enabled, admin_only, usage_count)
+    VALUES (?, 1, ?, 0)
   `);
 
   for (const file of files) {
@@ -81,10 +83,10 @@ export async function loadCommands(): Promise<LoadedCommand[]> {
       }
 
       const name = cmd.name.trim().toLowerCase();
-      upsertCfg.run(name);
+      upsertCfg.run(name, cmd.adminOnly ? 1 : 0);
       const cfg = db
-        .prepare('SELECT enabled, usage_count, last_used_at FROM commands_config WHERE name = ?')
-        .get(name) as { enabled: number; usage_count: number; last_used_at: string | null };
+        .prepare('SELECT enabled, admin_only, usage_count, last_used_at FROM commands_config WHERE name = ?')
+        .get(name) as { enabled: number; admin_only: number; usage_count: number; last_used_at: string | null };
 
       registry.set(name, {
         name,
@@ -95,6 +97,7 @@ export async function loadCommands(): Promise<LoadedCommand[]> {
         category: (cmd.category || 'general').trim(),
         slashOptions: Array.isArray(cmd.slashOptions) ? cmd.slashOptions : [],
         enabled: Boolean(cfg?.enabled ?? 1),
+        admin_only: Boolean(cfg?.admin_only ?? 0),
         usage_count: cfg?.usage_count ?? 0,
         last_used_at: cfg?.last_used_at ?? null,
         module: cmd as CommandModule,
@@ -117,9 +120,12 @@ export async function loadCommands(): Promise<LoadedCommand[]> {
 }
 
 export function getLoadedCommands(): LoadedCommand[] {
-  const rows = db.prepare('SELECT name, enabled, usage_count, last_used_at FROM commands_config').all() as Array<{
+  const rows = db
+    .prepare('SELECT name, enabled, admin_only, usage_count, last_used_at FROM commands_config')
+    .all() as Array<{
     name: string;
     enabled: number;
+    admin_only: number;
     usage_count: number;
     last_used_at: string | null;
   }>;
@@ -130,6 +136,7 @@ export function getLoadedCommands(): LoadedCommand[] {
     return {
       ...cmd,
       enabled: dbRow ? Boolean(dbRow.enabled) : cmd.enabled,
+      admin_only: dbRow ? Boolean(dbRow.admin_only) : cmd.admin_only,
       usage_count: dbRow ? dbRow.usage_count : cmd.usage_count,
       last_used_at: dbRow ? dbRow.last_used_at : cmd.last_used_at,
     };
@@ -166,6 +173,29 @@ export function setCommandEnabled(name: string, enabled: boolean): boolean {
   );
   cmd.enabled = enabled;
   logActivity('info', 'command', `Command '${cmd.name}' ${enabled ? 'enabled' : 'disabled'}`);
+  return true;
+}
+
+export function isCommandAdminOnly(name: string): boolean {
+  const row = db.prepare('SELECT admin_only FROM commands_config WHERE name = ?').get(name) as
+    | { admin_only: number }
+    | undefined;
+  return row ? Boolean(row.admin_only) : false;
+}
+
+export function setCommandAdminOnly(name: string, adminOnly: boolean): boolean {
+  const cmd = registry.get(name.toLowerCase());
+  if (!cmd) return false;
+  db.prepare(`UPDATE commands_config SET admin_only = ?, updated_at = datetime('now') WHERE name = ?`).run(
+    adminOnly ? 1 : 0,
+    cmd.name
+  );
+  cmd.admin_only = adminOnly;
+  logActivity(
+    'info',
+    'command',
+    `Command '${cmd.name}' admin-only access set to ${adminOnly ? 'true (admins only)' : 'false (everyone)'}`
+  );
   return true;
 }
 

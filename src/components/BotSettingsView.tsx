@@ -9,7 +9,9 @@ import {
   Shield,
   Square,
   Trash2,
+  UserCheck,
   UserPlus,
+  Video,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
 import type { AIProviderConfig, BotStatus } from '../types';
@@ -34,6 +36,9 @@ interface DiscordChannelOption {
 const DEFAULT_WELCOME_MSG =
   'Welcome {user} to **{server}**! Say hi in chat and type `/help` to explore commands. You are member **#{memberCount}**!';
 
+const DEFAULT_WELCOME_VIDEO_URL =
+  'https://drive.google.com/file/d/1U3ufqSdv4Jr-uhZchWTu6aPPRMWWbBqS/view?usp=drivesdk';
+
 export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
   token,
   botStatus,
@@ -46,10 +51,14 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
   const cfg = botStatus?.config;
 
   const [botTokenInput, setBotTokenInput] = useState('');
+  const [adminUserIds, setAdminUserIds] = useState(cfg?.admin_user_ids ?? '902566344434794498');
   const [botName, setBotName] = useState(cfg?.bot_name || 'Sacred AI');
-  const [prefix, setPrefix] = useState(cfg?.prefix || '!');
+  const [prefix, setPrefix] = useState(cfg?.prefix ?? '!');
+  const [allowNoPrefix, setAllowNoPrefix] = useState(cfg?.allow_no_prefix ?? true);
   const [applicationId, setApplicationId] = useState(cfg?.application_id || '');
-  const [aiProvider, setAiProvider] = useState(cfg?.ai_provider || 'gemini');
+  const [aiProvider, setAiProvider] = useState(
+    cfg?.ai_provider && cfg.ai_provider !== 'gemini' ? cfg.ai_provider : providers[0]?.provider_key || 'chatgpt_mcp'
+  );
   const [statusText, setStatusText] = useState(cfg?.status_text || '');
   const [autoReconnect, setAutoReconnect] = useState(cfg?.auto_reconnect ?? true);
   const [respondToMentions, setRespondToMentions] = useState(cfg?.respond_to_mentions ?? true);
@@ -61,6 +70,7 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
   const [welcomeChannelId, setWelcomeChannelId] = useState(cfg?.welcome_channel_id || '');
   const [welcomeMessage, setWelcomeMessage] = useState(cfg?.welcome_message || DEFAULT_WELCOME_MSG);
   const [welcomeDmEnabled, setWelcomeDmEnabled] = useState(cfg?.welcome_dm_enabled ?? false);
+  const [welcomeVideoUrl, setWelcomeVideoUrl] = useState(cfg?.welcome_video_url ?? DEFAULT_WELCOME_VIDEO_URL);
   const [channels, setChannels] = useState<DiscordChannelOption[]>([]);
   const [testingWelcome, setTestingWelcome] = useState(false);
 
@@ -70,10 +80,14 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
 
   useEffect(() => {
     if (!cfg) return;
+    setAdminUserIds(cfg.admin_user_ids || '');
     setBotName(cfg.bot_name);
-    setPrefix(cfg.prefix);
+    setPrefix(cfg.prefix ?? '');
+    setAllowNoPrefix(cfg.allow_no_prefix ?? true);
     setApplicationId(cfg.application_id);
-    setAiProvider(cfg.ai_provider);
+    setAiProvider(
+      cfg.ai_provider && cfg.ai_provider !== 'gemini' ? cfg.ai_provider : providers[0]?.provider_key || 'chatgpt_mcp'
+    );
     setStatusText(cfg.status_text);
     setAutoReconnect(cfg.auto_reconnect);
     setRespondToMentions(cfg.respond_to_mentions);
@@ -83,6 +97,7 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
     setWelcomeChannelId(cfg.welcome_channel_id || '');
     setWelcomeMessage(cfg.welcome_message || DEFAULT_WELCOME_MSG);
     setWelcomeDmEnabled(cfg.welcome_dm_enabled ?? false);
+    setWelcomeVideoUrl(cfg.welcome_video_url ?? '');
   }, [cfg?.updated_at]);
 
   useEffect(() => {
@@ -109,6 +124,7 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
         body: {
           bot_name: botName,
           prefix,
+          allow_no_prefix: allowNoPrefix,
           application_id: applicationId,
           ai_provider: aiProvider,
           status_text: statusText,
@@ -120,6 +136,8 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
           welcome_channel_id: welcomeChannelId,
           welcome_message: welcomeMessage,
           welcome_dm_enabled: welcomeDmEnabled,
+          welcome_video_url: welcomeVideoUrl,
+          admin_user_ids: adminUserIds,
           token: botTokenInput.trim() || undefined,
         },
         onUnauthorized,
@@ -148,6 +166,7 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
           welcome_channel_id: welcomeChannelId,
           welcome_message: welcomeMessage,
           welcome_dm_enabled: welcomeDmEnabled,
+          welcome_video_url: welcomeVideoUrl,
         },
         onUnauthorized,
       });
@@ -237,7 +256,7 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
 
   const cleanAppId = applicationId.replace(/[^\d]/g, '') || botStatus?.botId || '';
   const inviteUrl = cleanAppId
-    ? `https://discord.com/oauth2/authorize?client_id=${cleanAppId}&permissions=274877991936&scope=bot%20applications.commands`
+    ? `https://discord.com/oauth2/authorize?client_id=${cleanAppId}&permissions=1374389660676&scope=bot%20applications.commands`
     : '';
 
   const isOnline = botStatus?.status === 'online';
@@ -327,7 +346,7 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
                 </li>
                 <li>
                   Or connect immediately using Slash Commands (<code>/gpt</code>, <code>/sacred</code>, <code>/welcome</code>,{' '}
-                  <code>/poll</code>, <code>/translate</code>, <code>/clear</code>, <code>/help</code>) without privileged intents:
+                  <code>/poll</code>, <code>/userinfo</code>, <code>/clear</code>, <code>/help</code>) without privileged intents:
                 </li>
               </ol>
               <div>
@@ -406,6 +425,30 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
             </p>
           </div>
 
+          <div className="lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 inline-flex items-center gap-1.5">
+                <UserCheck className="w-3.5 h-3.5 text-[#5865F2] dark:text-[#7C88FF]" />
+                <span>Admin Discord User ID(s)</span>
+              </label>
+              <span className="text-xs font-mono text-zinc-500 dark:text-zinc-400">
+                {adminUserIds.trim()
+                  ? `${adminUserIds.split(/[\s,]+/).filter(Boolean).length} admin ID(s)`
+                  : 'No admin ID set'}
+              </span>
+            </div>
+            <input
+              type="text"
+              value={adminUserIds}
+              onChange={(e) => setAdminUserIds(e.target.value)}
+              placeholder="e.g. 902566344434794498 (separate multiple IDs with commas)"
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
+            />
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
+              Discord accounts matching these User IDs gain admin access to commands where <strong className="font-medium">Admin Only</strong> is set to <code className="font-mono">true</code>.
+            </p>
+          </div>
+
           <div>
             <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
               Bot Name
@@ -421,14 +464,14 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
 
           <div>
             <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-              Bot Prefix
+              Bot Prefix <span className="text-zinc-400 font-normal">(Optional)</span>
             </label>
             <input
               type="text"
               value={prefix}
               onChange={(e) => setPrefix(e.target.value)}
               maxLength={8}
-              required
+              placeholder="Optional (e.g. ! — leave blank for no prefix)"
               className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
             />
           </div>
@@ -455,7 +498,6 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
               onChange={(e) => setAiProvider(e.target.value)}
               className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
             >
-              <option value="gemini">Sacred AI (Built-in)</option>
               {providers
                 .filter((p) => p.provider_key !== 'gemini')
                 .map((p) => (
@@ -503,11 +545,21 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
             <label className="min-h-[44px] sm:min-h-0 py-1 inline-flex items-center gap-3 cursor-pointer select-none text-sm">
               <input
                 type="checkbox"
+                checked={allowNoPrefix}
+                onChange={(e) => setAllowNoPrefix(e.target.checked)}
+                className="w-4 h-4 accent-[#5865F2] shrink-0"
+              />
+              <span>Allow commands without prefix (No-Prefix Mode — e.g. type <code className="font-mono text-xs">help</code> or <code className="font-mono text-xs">sacred</code> directly)</span>
+            </label>
+
+            <label className="min-h-[44px] sm:min-h-0 py-1 inline-flex items-center gap-3 cursor-pointer select-none text-sm">
+              <input
+                type="checkbox"
                 checked={messageContentIntent}
                 onChange={(e) => setMessageContentIntent(e.target.checked)}
                 className="w-4 h-4 accent-[#5865F2] shrink-0"
               />
-              <span>Enable Message Content Intent (required for {prefix || '!'}prefix commands)</span>
+              <span>Enable Message Content Intent (required for chat &amp; no-prefix commands)</span>
             </label>
           </div>
         </div>
@@ -633,6 +685,32 @@ export const BotSettingsView: React.FC<BotSettingsViewProps> = ({
             />
             <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
               Tip: Enable <strong>Server Members Intent</strong> under <strong>Bot → Privileged Gateway Intents</strong> in the Discord Developer Portal for automatic join triggers.
+            </p>
+          </div>
+
+          <div className="lg:col-span-2">
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="text-xs font-medium text-zinc-700 dark:text-zinc-300 inline-flex items-center gap-1.5">
+                <Video className="w-3.5 h-3.5 text-[#5865F2] dark:text-[#7C88FF]" />
+                <span>Welcome Video URL (Google Drive or Direct MP4)</span>
+              </label>
+              <button
+                type="button"
+                onClick={() => setWelcomeVideoUrl(DEFAULT_WELCOME_VIDEO_URL)}
+                className="text-[11px] text-[#5865F2] dark:text-[#7C88FF] hover:underline cursor-pointer"
+              >
+                Use Default Video
+              </button>
+            </div>
+            <input
+              type="url"
+              value={welcomeVideoUrl}
+              onChange={(e) => setWelcomeVideoUrl(e.target.value)}
+              placeholder="https://drive.google.com/file/d/... or direct .mp4 URL (leave blank to send card only)"
+              className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
+            />
+            <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
+              Downloads and caches the actual MP4 file so Discord sends the video directly inside every welcome message (under 24 MB).
             </p>
           </div>
         </div>

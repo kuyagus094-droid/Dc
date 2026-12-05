@@ -9,14 +9,15 @@ import { initializeDatabase } from './src/server/config/database.ts';
 import { loadCommands } from './src/server/bot/loader.ts';
 import { attachLifecycleSocket, getBotStatus } from './src/server/bot/lifecycle.ts';
 import { validateSessionToken } from './src/server/middleware/auth.ts';
-import { isNonEmptyString } from './src/server/middleware/validation.ts';
 import { generateAIReply } from './src/server/services/aiService.ts';
 import { attachLogSocket, logActivity } from './src/server/services/logService.ts';
+import { attachModerationSocket } from './src/server/services/moderationService.ts';
 import authRoutes from './src/server/routes/auth.ts';
 import botRoutes from './src/server/routes/bot.ts';
 import commandRoutes from './src/server/routes/commands.ts';
 import aiRoutes from './src/server/routes/ai.ts';
 import logRoutes from './src/server/routes/logs.ts';
+import moderationRoutes from './src/server/routes/moderation.ts';
 
 async function bootstrap() {
   initializeDatabase();
@@ -33,6 +34,8 @@ async function bootstrap() {
     })
   );
 
+  app.use('/api/moderation/test-image', express.json({ limit: '12mb' }));
+  app.use('/api/ai/chat', express.json({ limit: '15mb' }));
   app.use(express.json({ limit: '1mb' }));
 
   const authLimiter = rateLimit({
@@ -55,6 +58,7 @@ async function bootstrap() {
   app.use('/api/commands', apiLimiter, commandRoutes);
   app.use('/api/ai', apiLimiter, aiRoutes);
   app.use('/api/logs', apiLimiter, logRoutes);
+  app.use('/api/moderation', apiLimiter, moderationRoutes);
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'sacred-discord-ai-platform' });
@@ -64,6 +68,7 @@ async function bootstrap() {
 
   const io = new SocketIOServer(server, {
     path: '/socket.io',
+    maxHttpBufferSize: 15 * 1024 * 1024,
     cors: {
       origin: false,
     },
@@ -82,31 +87,55 @@ async function bootstrap() {
     socket.join('authenticated');
     socket.emit('bot:status', getBotStatus());
 
-    socket.on('chat:send', async (payload: { conversationId?: string; prompt?: string; provider?: string }, ack) => {
-      try {
-        if (!payload || !isNonEmptyString(payload.prompt, 12000)) {
-          if (typeof ack === 'function') ack({ error: 'Prompt is required.' });
-          return;
+    socket.on(
+      'chat:send',
+      async (
+        payload: {
+          conversationId?: string;
+          prompt?: string;
+          provider?: string;
+          images?: Array<{ base64?: string; url?: string; mimeType?: string; filename?: string }>;
+        },
+        ack
+      ) => {
+        try {
+          const cleanPrompt = typeof payload?.prompt === 'string' ? payload.prompt.trim() : '';
+          const validImages = Array.isArray(payload?.images)
+            ? payload.images
+                .filter((img) => img && (typeof img.base64 === 'string' || typeof img.url === 'string'))
+                .slice(0, 3)
+            : [];
+
+          if (!cleanPrompt && validImages.length === 0) {
+            if (typeof ack === 'function') ack({ error: 'Prompt or image attachment is required.' });
+            return;
+          }
+          if (cleanPrompt.length > 12000) {
+            if (typeof ack === 'function') ack({ error: 'Prompt exceeds 12,000 characters.' });
+            return;
+          }
+          socket.emit('chat:typing', { conversationId: payload.conversationId || null, typing: true });
+          const result = await generateAIReply({
+            conversationId: typeof payload.conversationId === 'string' ? payload.conversationId : undefined,
+            source: 'web',
+            prompt: cleanPrompt || 'Identify and describe everything visible in this attached image clearly.',
+            images: validImages,
+            providerOverride: typeof payload.provider === 'string' && payload.provider.trim() ? payload.provider.trim() : undefined,
+          });
+          socket.emit('chat:typing', { conversationId: result.conversationId, typing: false });
+          if (typeof ack === 'function') ack({ ok: true, result });
+        } catch (err) {
+          socket.emit('chat:typing', { conversationId: payload?.conversationId || null, typing: false });
+          const msg = err instanceof Error ? err.message : 'AI request failed.';
+          if (typeof ack === 'function') ack({ error: msg });
         }
-        socket.emit('chat:typing', { conversationId: payload.conversationId || null, typing: true });
-        const result = await generateAIReply({
-          conversationId: typeof payload.conversationId === 'string' ? payload.conversationId : undefined,
-          source: 'web',
-          prompt: payload.prompt.trim(),
-          providerOverride: typeof payload.provider === 'string' && payload.provider.trim() ? payload.provider.trim() : undefined,
-        });
-        socket.emit('chat:typing', { conversationId: result.conversationId, typing: false });
-        if (typeof ack === 'function') ack({ ok: true, result });
-      } catch (err) {
-        socket.emit('chat:typing', { conversationId: payload?.conversationId || null, typing: false });
-        const msg = err instanceof Error ? err.message : 'AI request failed.';
-        if (typeof ack === 'function') ack({ error: msg });
       }
-    });
+    );
   });
 
   attachLogSocket(io);
   attachLifecycleSocket(io);
+  attachModerationSocket(io);
 
   if (process.env.NODE_ENV !== 'production') {
     const { createServer: createViteServer } = await import('vite');

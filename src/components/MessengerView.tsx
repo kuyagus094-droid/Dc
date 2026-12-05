@@ -4,10 +4,12 @@ import {
   Check,
   Copy,
   Eraser,
+  ImagePlus,
   MessageSquarePlus,
   Search,
   Send,
   Trash2,
+  X,
 } from 'lucide-react';
 import type { Socket } from 'socket.io-client';
 import { apiRequest } from '../lib/api';
@@ -40,8 +42,13 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   const [activeConvId, setActiveConvId] = useState<string | null>(null);
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [searchQuery, setSearchQuery] = useState('');
-  const [selectedProvider, setSelectedProvider] = useState(defaultProvider || 'gemini');
+  const [selectedProvider, setSelectedProvider] = useState(
+    defaultProvider && defaultProvider !== 'gemini' ? defaultProvider : providers[0]?.provider_key || 'chatgpt_mcp'
+  );
   const [input, setInput] = useState('');
+  const [attachedImages, setAttachedImages] = useState<
+    Array<{ id: string; dataUrl: string; mimeType: string; filename: string }>
+  >([]);
   const [sending, setSending] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [error, setError] = useState('');
@@ -49,6 +56,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   const [mobileShowChat, setMobileShowChat] = useState(false);
 
   const bottomRef = useRef<HTMLDivElement>(null);
+  const fileInputRef = useRef<HTMLInputElement>(null);
 
   const loadConversations = async (selectFirstIfNone = true) => {
     try {
@@ -82,8 +90,10 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   }, []);
 
   useEffect(() => {
-    setSelectedProvider(defaultProvider || 'gemini');
-  }, [defaultProvider]);
+    setSelectedProvider(
+      defaultProvider && defaultProvider !== 'gemini' ? defaultProvider : providers[0]?.provider_key || 'chatgpt_mcp'
+    );
+  }, [defaultProvider, providers]);
 
   useEffect(() => {
     if (activeConvId) {
@@ -169,13 +179,53 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
     });
   };
 
+  const handlePickImages = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    if (files.length === 0) return;
+
+    for (const file of files.slice(0, Math.max(0, 3 - attachedImages.length))) {
+      if (!file.type.startsWith('image/')) {
+        setError('Only image files (PNG, JPG, WebP, GIF) can be attached.');
+        continue;
+      }
+      if (file.size > 9 * 1024 * 1024) {
+        setError('Attached image must be smaller than 9 MB.');
+        continue;
+      }
+      const reader = new FileReader();
+      reader.onload = () => {
+        if (typeof reader.result === 'string') {
+          setAttachedImages((prev) => [
+            ...prev.slice(0, 2),
+            {
+              id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+              dataUrl: reader.result as string,
+              mimeType: file.type || 'image/jpeg',
+              filename: file.name || 'image.png',
+            },
+          ]);
+        }
+      };
+      reader.readAsDataURL(file);
+    }
+    e.target.value = '';
+  };
+
   const handleSend = async (e: React.FormEvent) => {
     e.preventDefault();
-    const prompt = input.trim();
-    if (!prompt || sending) return;
+    const rawPrompt = input.trim();
+    const imagesToSend = attachedImages;
+    if ((!rawPrompt && imagesToSend.length === 0) || sending) return;
+
+    const prompt = rawPrompt || 'Identify and describe everything visible in this attached image clearly.';
+    const displayContent =
+      imagesToSend.length > 0
+        ? `[${imagesToSend.length} image${imagesToSend.length > 1 ? 's' : ''} attached]\n${prompt}`
+        : prompt;
 
     setError('');
     setInput('');
+    setAttachedImages([]);
     setSending(true);
     setIsTyping(true);
 
@@ -183,7 +233,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
       id: `temp-${Date.now()}`,
       conversation_id: activeConvId || 'pending',
       role: 'user',
-      content: prompt,
+      content: displayContent,
       created_at: new Date().toISOString(),
     };
     setMessages((prev) => [...prev, optimisticUserMsg]);
@@ -219,8 +269,14 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
       loadConversations(false);
     };
 
+    const imagePayload = imagesToSend.map((img) => ({
+      base64: img.dataUrl,
+      mimeType: img.mimeType,
+      filename: img.filename,
+    }));
+
     try {
-      if (socket && socket.connected) {
+      if (socket && socket.connected && imagePayload.length === 0) {
         await new Promise<void>((resolve, reject) => {
           socket.emit(
             'chat:send',
@@ -241,7 +297,12 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
         const result = await apiRequest<Parameters<typeof handleReplyResult>[0]>('/api/ai/chat', {
           method: 'POST',
           token,
-          body: { conversationId: activeConvId || undefined, prompt, provider: selectedProvider },
+          body: {
+            conversationId: activeConvId || undefined,
+            prompt,
+            images: imagePayload.length > 0 ? imagePayload : undefined,
+            provider: selectedProvider,
+          },
           onUnauthorized,
         });
         handleReplyResult(result);
@@ -260,12 +321,7 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
   );
 
   const activeConv = conversations.find((c) => c.id === activeConvId);
-  const providerOptions = [
-    ...(providers.some((p) => p.provider_key === 'gemini')
-      ? []
-      : [{ provider_key: 'gemini', display_name: 'Sacred AI', model_name: 'built-in', enabled: true }]),
-    ...providers,
-  ];
+  const providerOptions = providers.filter((p) => p.provider_key !== 'gemini');
   const activeProviderMeta = providerOptions.find((p) => p.provider_key === selectedProvider);
 
   return (
@@ -532,11 +588,51 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
           </div>
         )}
 
+        {/* Pending Attached Image Previews */}
+        {attachedImages.length > 0 && (
+          <div className="px-3 sm:px-4 pt-2.5 flex flex-wrap items-center gap-2 border-t border-zinc-200/80 dark:border-white/[0.06]">
+            {attachedImages.map((img) => (
+              <div
+                key={img.id}
+                className="relative group w-16 h-16 rounded-xl overflow-hidden border border-zinc-200 dark:border-white/[0.1] bg-zinc-100 dark:bg-[#0D0E11]"
+              >
+                <img src={img.dataUrl} alt={img.filename} className="w-full h-full object-cover" />
+                <button
+                  type="button"
+                  onClick={() => setAttachedImages((prev) => prev.filter((item) => item.id !== img.id))}
+                  aria-label="Remove attached image"
+                  className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/70 text-white flex items-center justify-center cursor-pointer"
+                >
+                  <X className="w-3 h-3" />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
         {/* Composer */}
         <form
           onSubmit={handleSend}
           className="p-2.5 sm:p-4 border-t border-zinc-200/80 dark:border-white/[0.06] flex items-end gap-2 sm:gap-2.5 shrink-0"
         >
+          <input
+            ref={fileInputRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif"
+            multiple
+            onChange={handlePickImages}
+            className="sr-only"
+          />
+          <button
+            type="button"
+            disabled={sending || attachedImages.length >= 3}
+            onClick={() => fileInputRef.current?.click()}
+            title="Attach image"
+            aria-label="Attach image"
+            className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.06] disabled:opacity-45 text-zinc-600 dark:text-zinc-300 transition-colors shrink-0 cursor-pointer"
+          >
+            <ImagePlus className="w-4 h-4" />
+          </button>
           <textarea
             rows={1}
             value={input}
@@ -547,12 +643,12 @@ export const MessengerView: React.FC<MessengerViewProps> = ({
                 handleSend(e);
               }
             }}
-            placeholder="Message Sacred AI..."
+            placeholder={attachedImages.length > 0 ? 'Ask about the attached image...' : 'Message Sacred AI...'}
             className="flex-1 min-w-0 min-h-[44px] resize-none px-4 py-2.5 rounded-2xl bg-zinc-100 dark:bg-[#0D0E11] border border-zinc-200/60 dark:border-white/[0.08] focus:border-[#5865F2] text-sm focus:outline-none max-h-32"
           />
           <button
             type="submit"
-            disabled={sending || !input.trim()}
+            disabled={sending || (!input.trim() && attachedImages.length === 0)}
             aria-label="Send message"
             className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-2xl bg-[#5865F2] hover:bg-[#4752C4] disabled:opacity-45 text-white transition-colors shrink-0 cursor-pointer"
           >

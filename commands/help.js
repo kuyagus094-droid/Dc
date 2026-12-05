@@ -13,7 +13,7 @@ export default {
     },
   ],
   async execute(ctx) {
-    const prefix = ctx.botConfig.prefix || '!';
+    const prefix = typeof ctx.botConfig.prefix === 'string' ? ctx.botConfig.prefix : '';
     const botName = (ctx.botConfig.bot_name || 'Sacred AI').toUpperCase();
     const query = (ctx.interaction?.options?.getString('command') || ctx.args[0] || '').toLowerCase().trim();
     const visibleCommands = ctx.commands.filter((cmd) => cmd.enabled && cmd.name !== 'help');
@@ -116,8 +116,13 @@ export default {
       value: `• Type **\`/\`** in chat to launch commands with interactive options.\n• Run **\`${prefix}help <command>\`** for aliases and usage details.`,
     });
 
-    const modeHint =
-      prefix === '/' ? 'ready to use with `/` commands.' : `ready to use via slash (\`/\`) or prefix (\`${prefix}\`).`;
+    const modeHint = !prefix
+      ? 'ready to use via slash (`/`) or directly without a prefix.'
+      : prefix === '/'
+        ? 'ready to use with `/` commands.'
+        : ctx.botConfig.allow_no_prefix
+          ? `ready to use via slash (\`/\`), prefix (\`${prefix}\`), or directly without a prefix.`
+          : `ready to use via slash (\`/\`) or prefix (\`${prefix}\`).`;
 
     await ctx.reply({
       content: `# **${botName} · COMMAND GUIDE**`,

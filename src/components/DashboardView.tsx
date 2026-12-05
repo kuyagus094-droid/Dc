@@ -9,6 +9,7 @@ import {
   Play,
   Plus,
   RefreshCw,
+  ShieldAlert,
   Sparkles,
   Square,
   Terminal,
@@ -59,9 +60,11 @@ function getModuleIcon(name: string) {
       return Vote;
     case 'announce':
       return Megaphone;
-    case 'translate':
-    case 'summarize':
+    case 'userinfo':
       return Cpu;
+    case 'rules':
+    case 'warnings':
+      return ShieldAlert;
     default:
       return Terminal;
   }
@@ -84,10 +87,12 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
   const totalCount = botStatus?.commandCount ?? commands.length;
 
   const aiLabel =
-    botStatus?.config.ai_provider === 'chatgpt_mcp'
-      ? 'GPT'
-      : botStatus?.config.ai_provider === 'gemini' || !botStatus?.config.ai_provider
-        ? 'Sacred AI'
+    botStatus?.config.ai_provider === 'sacred_hasdata'
+      ? 'Sacred AI'
+      : botStatus?.config.ai_provider === 'chatgpt_mcp' ||
+          botStatus?.config.ai_provider === 'gemini' ||
+          !botStatus?.config.ai_provider
+        ? 'GPT'
         : botStatus.config.ai_provider;
 
   const topCommands = [...commands].sort((a, b) => b.usage_count - a.usage_count).slice(0, 6);
@@ -120,7 +125,14 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               )}
               <span aria-hidden="true">·</span>
               <span>
-                Prefix <code className="font-mono text-zinc-700 dark:text-zinc-200">{botStatus?.config.prefix || '!'}</code>
+                Prefix{' '}
+                <code className="font-mono text-zinc-700 dark:text-zinc-200">
+                  {botStatus?.config.prefix
+                    ? botStatus.config.allow_no_prefix
+                      ? `${botStatus.config.prefix} (Optional)`
+                      : botStatus.config.prefix
+                    : 'No prefix'}
+                </code>
               </span>
             </div>
           </div>
@@ -277,7 +289,15 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
                   <button
                     key={cmd.name}
                     type="button"
-                    onClick={() => onNavigate(cmd.name === 'welcome' ? 'settings' : 'commands')}
+                    onClick={() =>
+                      onNavigate(
+                        cmd.name === 'welcome'
+                          ? 'settings'
+                          : cmd.name === 'rules' || cmd.name === 'warnings'
+                            ? 'moderation'
+                            : 'commands'
+                      )
+                    }
                     className="min-h-[46px] px-3 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#191B20] hover:bg-zinc-100 dark:hover:bg-[#1F2229] border border-zinc-200/60 dark:border-white/[0.04] flex items-center justify-between gap-3 text-left transition-colors cursor-pointer"
                   >
                     <span className="flex items-center gap-2.5 min-w-0">
@@ -384,7 +404,11 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <div className="py-2.5 flex items-center justify-between gap-3">
               <dt className="text-zinc-500 dark:text-zinc-400">Command Prefix</dt>
               <dd className="font-mono font-medium text-zinc-900 dark:text-zinc-100">
-                {botStatus?.config.prefix || '!'}
+                {botStatus?.config.prefix
+                  ? botStatus.config.allow_no_prefix
+                    ? `${botStatus.config.prefix} · Optional`
+                    : botStatus.config.prefix
+                  : 'No prefix'}
               </dd>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-3">
@@ -409,6 +433,18 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
               <dt className="text-zinc-500 dark:text-zinc-400">Server Members Intent</dt>
               <dd className="font-medium text-zinc-900 dark:text-zinc-100">
                 {botStatus?.config.server_members_intent ? 'Enabled' : 'Disabled'}
+              </dd>
+            </div>
+            <div className="py-2.5 flex items-center justify-between gap-3">
+              <dt className="text-zinc-500 dark:text-zinc-400">Strict Rules Guard</dt>
+              <dd>
+                <button
+                  type="button"
+                  onClick={() => onNavigate('moderation')}
+                  className="font-medium text-[#5865F2] dark:text-[#7C88FF] hover:underline cursor-pointer"
+                >
+                  3-Warn Mute · NSFW Ban
+                </button>
               </dd>
             </div>
             <div className="py-2.5 flex items-center justify-between gap-3">

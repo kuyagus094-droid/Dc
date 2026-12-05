@@ -3,8 +3,10 @@ import {
   Bot,
   Code2,
   Dices,
+  Globe,
   LayoutTemplate,
   Loader2,
+  Lock,
   MessageSquare,
   Plus,
   RefreshCw,
@@ -299,10 +301,13 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
   // Easy Builder mode & AI Prompt state
   const [easyMode, setEasyMode] = useState<EasyMode>('prompt');
   const [aiPrompt, setAiPrompt] = useState('');
-  const [selectedGenProvider, setSelectedGenProvider] = useState('gemini');
+  const [selectedGenProvider, setSelectedGenProvider] = useState(
+    providers.find((p) => p.enabled && p.provider_key !== 'gemini')?.provider_key || 'chatgpt_mcp'
+  );
   const [generating, setGenerating] = useState(false);
   const [aiGeneratedResult, setAiGeneratedResult] = useState<GeneratedCommandResult | null>(null);
   const [easyCategory, setEasyCategory] = useState<CommandCategory>('custom');
+  const [easyAdminOnly, setEasyAdminOnly] = useState(false);
 
   // Edit mode AI refinement state
   const [editAiPrompt, setEditAiPrompt] = useState('');
@@ -424,6 +429,21 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
     }
   };
 
+  const handleToggleAdminOnly = async (cmd: CommandSummary) => {
+    setError('');
+    try {
+      const data = await apiRequest<{ commands: CommandSummary[] }>(`/api/commands/${cmd.name}/admin-only`, {
+        method: 'PATCH',
+        token,
+        body: { admin_only: !cmd.admin_only },
+        onUnauthorized,
+      });
+      onCommandsUpdated(data.commands);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Failed to update command admin access.');
+    }
+  };
+
   const openEditModal = async (filename: string) => {
     setError('');
     setModalError('');
@@ -451,6 +471,7 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
     setAiPrompt('');
     setAiGeneratedResult(null);
     setEasyCategory('custom');
+    setEasyAdminOnly(false);
     applyPreset('reply');
     setEditingFilename('greet.js');
     setModalTab('easy');
@@ -629,7 +650,7 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
         const data = await apiRequest<{ commands: CommandSummary[] }>('/api/commands', {
           method: 'POST',
           token,
-          body: { filename: finalFilename, code: finalCode },
+          body: { filename: finalFilename, code: finalCode, admin_only: easyAdminOnly },
           onUnauthorized,
         });
         onCommandsUpdated(data.commands);
@@ -748,7 +769,7 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                 <div className="min-w-0">
                   <div className="flex items-center gap-2 flex-wrap">
                     <code className="font-mono text-sm font-semibold text-zinc-900 dark:text-zinc-100">
-                      {prefix === '/' ? `/${cmd.name}` : `/${cmd.name} · ${prefix}${cmd.name}`}
+                      {prefix === '/' ? `/${cmd.name}` : prefix ? `/${cmd.name} · ${prefix}${cmd.name}` : `/${cmd.name} · ${cmd.name}`}
                     </code>
                     <span className="text-xs text-zinc-400">·</span>
                     <span className="font-mono text-xs text-zinc-500 dark:text-zinc-400 truncate">
@@ -771,7 +792,7 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                 Category: <span className="capitalize">{cmd.category}</span> · Usage: <code className="font-mono">{cmd.usage}</code>
               </p>
 
-              <div className="flex items-center gap-2 pt-1">
+              <div className="flex flex-wrap items-center gap-2 pt-1">
                 <button
                   type="button"
                   onClick={() => handleToggle(cmd)}
@@ -785,8 +806,25 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                 </button>
                 <button
                   type="button"
+                  onClick={() => handleToggleAdminOnly(cmd)}
+                  title={
+                    cmd.admin_only
+                      ? 'Admin Only = true (only configured Admin User IDs can run this)'
+                      : 'Admin Only = false (everyone can run this)'
+                  }
+                  className={`min-h-[44px] flex-1 px-3 py-2 rounded-xl text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                    cmd.admin_only
+                      ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                      : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300'
+                  }`}
+                >
+                  {cmd.admin_only ? <Lock className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+                  <span>{cmd.admin_only ? 'Admin: True' : 'Admin: False'}</span>
+                </button>
+                <button
+                  type="button"
                   onClick={() => openEditModal(cmd.filename)}
-                  className="min-h-[44px] flex-1 px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.05] text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                  className="min-h-[44px] px-3 py-2 rounded-xl border border-zinc-200 dark:border-white/[0.08] hover:bg-zinc-100 dark:hover:bg-white/[0.05] text-xs font-medium inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                 >
                   <Code2 className="w-3.5 h-3.5" />
                   <span>Edit</span>
@@ -813,6 +851,7 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                 <th className="py-3.5 px-4 font-medium">Module File</th>
                 <th className="py-3.5 px-4 font-medium">Description</th>
                 <th className="py-3.5 px-4 font-medium text-right">Runs</th>
+                <th className="py-3.5 px-4 font-medium">Admin Only</th>
                 <th className="py-3.5 px-4 font-medium">State</th>
                 <th className="py-3.5 px-5 font-medium text-right">Actions</th>
               </tr>
@@ -822,7 +861,7 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                 <tr key={cmd.name} className="hover:bg-zinc-50/70 dark:hover:bg-white/[0.03] transition-colors">
                   <td className="py-3.5 px-5 align-top">
                     <div className="font-mono text-xs font-semibold text-zinc-900 dark:text-zinc-100">
-                      {prefix === '/' ? `/${cmd.name}` : `/${cmd.name} · ${prefix}${cmd.name}`}
+                      {prefix === '/' ? `/${cmd.name}` : prefix ? `/${cmd.name} · ${prefix}${cmd.name}` : `/${cmd.name} · ${cmd.name}`}
                     </div>
                     {cmd.aliases.length > 0 && (
                       <div className="text-[11px] text-zinc-400 mt-0.5">
@@ -841,6 +880,25 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                   </td>
                   <td className="py-3.5 px-4 align-top text-right font-mono tabular-nums text-xs text-zinc-700 dark:text-zinc-300">
                     {cmd.usage_count}
+                  </td>
+                  <td className="py-3.5 px-4 align-top">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleAdminOnly(cmd)}
+                      title={
+                        cmd.admin_only
+                          ? 'True: only configured Admin User IDs can run this command'
+                          : 'False: everyone can run this command'
+                      }
+                      className={`px-2.5 py-1.5 rounded-lg text-xs font-medium inline-flex items-center gap-1.5 transition-colors cursor-pointer whitespace-nowrap ${
+                        cmd.admin_only
+                          ? 'bg-amber-50 text-amber-700 dark:bg-amber-950/50 dark:text-amber-300'
+                          : 'bg-zinc-100 text-zinc-600 dark:bg-white/[0.06] dark:text-zinc-300'
+                      }`}
+                    >
+                      {cmd.admin_only ? <Lock className="w-3.5 h-3.5" /> : <Globe className="w-3.5 h-3.5" />}
+                      <span>{cmd.admin_only ? 'True' : 'False'}</span>
+                    </button>
                   </td>
                   <td className="py-3.5 px-4 align-top">
                     <button
@@ -913,7 +971,7 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                 </h3>
                 <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
                   Automatically registers both <code className="font-mono">/slash</code> and{' '}
-                  <code className="font-mono">{prefix}prefix</code> commands on save.
+                  <code className="font-mono">{prefix ? `${prefix}prefix` : 'no-prefix'}</code> commands on save.
                 </p>
               </div>
               <button
@@ -1092,7 +1150,6 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                             onChange={(e) => setSelectedGenProvider(e.target.value)}
                             className="min-h-[40px] px-3 py-1.5 rounded-xl bg-white dark:bg-[#14161A] border border-zinc-200 dark:border-white/[0.08] text-xs focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
                           >
-                            <option value="gemini">Sacred AI (Built-in)</option>
                             {enabledAltProviders.map((p) => (
                               <option key={p.provider_key} value={p.provider_key}>
                                 {p.display_name} ({p.model_name})
@@ -1358,7 +1415,6 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                             className="w-full min-h-[44px] px-3.5 py-2 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
                           >
                             <option value="">Use Bot Default Provider</option>
-                            <option value="gemini">Sacred AI (Built-in)</option>
                             {providers
                               .filter((p) => p.provider_key !== 'gemini')
                               .map((p) => (
@@ -1407,7 +1463,6 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                             onChange={(e) => setSelectedGenProvider(e.target.value)}
                             className="min-h-[34px] px-2.5 py-1 rounded-lg bg-white dark:bg-[#14161A] border border-zinc-200 dark:border-white/[0.08] text-xs focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
                           >
-                            <option value="gemini">Sacred AI (Built-in)</option>
                             {enabledAltProviders.map((p) => (
                               <option key={p.provider_key} value={p.provider_key}>
                                 {p.display_name} ({p.model_name})
@@ -1482,6 +1537,34 @@ export const CommandsView: React.FC<CommandsViewProps> = ({
                     />
                   </div>
                 </>
+              )}
+
+              {editorMode === 'create' && (
+                <label className="min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200/80 dark:border-white/[0.08] flex items-center justify-between gap-3 cursor-pointer select-none">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    {easyAdminOnly ? (
+                      <Lock className="w-4 h-4 text-amber-500 shrink-0" />
+                    ) : (
+                      <Globe className="w-4 h-4 text-zinc-400 shrink-0" />
+                    )}
+                    <div className="min-w-0">
+                      <span className="block text-xs font-medium text-zinc-800 dark:text-zinc-200">
+                        Admin Only Access ({easyAdminOnly ? 'True' : 'False'})
+                      </span>
+                      <span className="block text-[11px] text-zinc-500 dark:text-zinc-400">
+                        {easyAdminOnly
+                          ? 'Only configured Admin Discord User IDs can execute this command.'
+                          : 'Everyone in Discord can execute this command.'}
+                      </span>
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={easyAdminOnly}
+                    onChange={(e) => setEasyAdminOnly(e.target.checked)}
+                    className="w-4 h-4 accent-[#5865F2] shrink-0"
+                  />
+                </label>
               )}
 
               <div className="grid grid-cols-2 min-[420px]:flex items-center justify-end gap-2.5 pt-2">

@@ -1,15 +1,34 @@
 export default {
   name: 'gpt',
-  description: 'Ask GPT AI a question with web search and per-channel context.',
+  description: 'Ask GPT AI a question or upload an image for visual analysis.',
   aliases: ['chatgpt'],
-  usage: '!gpt <your prompt>',
+  usage: '!gpt <your prompt> (optional image attachment)',
   category: 'ai',
+  slashOptions: [
+    {
+      name: 'prompt',
+      description: 'Question or prompt for GPT',
+      type: 'string',
+      required: false,
+    },
+    {
+      name: 'image',
+      description: 'Optional image attachment for GPT to analyze',
+      type: 'attachment',
+      required: false,
+    },
+  ],
   async execute(ctx) {
-    const prompt = ctx.args.join(' ').trim();
-    if (!prompt) {
-      await ctx.reply(`Please provide a prompt. Example: \`${ctx.botConfig.prefix}gpt Latest news in AI today\``);
+    const rawPrompt = (ctx.interaction?.options?.getString('prompt') || ctx.args.join(' ')).trim();
+    const images = Array.isArray(ctx.images) ? ctx.images : [];
+
+    if (!rawPrompt && images.length === 0) {
+      const hint = ctx.botConfig.prefix ? `${ctx.botConfig.prefix}gpt` : 'gpt';
+      await ctx.reply(`Please provide a prompt or attach an image. Example: \`${hint} what image is this?\``);
       return;
     }
+
+    const prompt = rawPrompt || 'Identify and describe everything visible in this attached image clearly.';
 
     await ctx.sendTyping();
 
@@ -19,6 +38,7 @@ export default {
       channelOrUserId: scope,
       title: `Discord · ${ctx.authorTag}`,
       prompt,
+      images,
       providerOverride: 'chatgpt_mcp',
     });
 

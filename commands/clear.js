@@ -6,7 +6,8 @@ export default {
   category: 'ai',
   async execute(ctx) {
     const scope = `${ctx.guildId || 'dm'}:${ctx.channelId}:${ctx.authorId}`;
-    const deleted = ctx.clearDiscordConversation(scope);
+    const deleted =
+      ctx.clearDiscordConversation(scope) + ctx.clearDiscordConversation(`sacred:${scope}`);
     if (deleted > 0) {
       await ctx.reply(`Cleared ${deleted} message(s) from your AI conversation history in this channel.`);
     } else {

@@ -11,6 +11,7 @@ import {
   MessageCircle,
   Moon,
   Search,
+  ShieldAlert,
   Sun,
   Terminal,
   UserCog,
@@ -32,6 +33,7 @@ import { MessengerView } from './components/MessengerView';
 import { CommandsView } from './components/CommandsView';
 import { AIConfigView } from './components/AIConfigView';
 import { BotSettingsView } from './components/BotSettingsView';
+import { ModerationView } from './components/ModerationView';
 import { LogsView } from './components/LogsView';
 import { AccountSettingsView } from './components/AccountSettingsView';
 import { DocumentationView } from './components/DocumentationView';
@@ -55,6 +57,7 @@ const NAV_GROUPS: NavGroup[] = [
     label: 'Management',
     items: [
       { id: 'settings', label: 'Bot Settings', icon: Bot, badge: 'welcome' },
+      { id: 'moderation', label: 'Moderation & Rules', icon: ShieldAlert },
       { id: 'logs', label: 'Activity Logs', icon: Activity },
     ],
   },
@@ -632,7 +635,11 @@ export default function App() {
               token={token}
               socket={socket}
               providers={providers}
-              defaultProvider={botStatus?.config.ai_provider || 'gemini'}
+              defaultProvider={
+                botStatus?.config.ai_provider && botStatus.config.ai_provider !== 'gemini'
+                  ? botStatus.config.ai_provider
+                  : providers[0]?.provider_key || 'chatgpt_mcp'
+              }
               onUnauthorized={handleUnauthorized}
             />
           )}
@@ -640,7 +647,7 @@ export default function App() {
           {activeNav === 'commands' && (
             <CommandsView
               token={token}
-              prefix={botStatus?.config.prefix || '!'}
+              prefix={botStatus?.config.prefix ?? '!'}
               commands={commands}
               providers={providers}
               onCommandsUpdated={setCommands}
@@ -665,6 +672,15 @@ export default function App() {
               busyAction={busyAction}
               onBotStatusChange={setBotStatus}
               onBotAction={handleBotAction}
+              onUnauthorized={handleUnauthorized}
+            />
+          )}
+
+          {activeNav === 'moderation' && (
+            <ModerationView
+              token={token}
+              socket={socket}
+              botStatus={botStatus}
               onUnauthorized={handleUnauthorized}
             />
           )}

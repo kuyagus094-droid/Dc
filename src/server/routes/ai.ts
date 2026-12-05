@@ -83,9 +83,20 @@ router.delete('/conversations/:id', (req, res) => {
 });
 
 router.post('/chat', async (req, res) => {
-  const { conversationId, prompt, provider } = req.body || {};
-  if (!isNonEmptyString(prompt, 12000)) {
-    res.status(400).json({ error: 'Message prompt is required (max 12,000 chars).' });
+  const { conversationId, prompt, provider, images } = req.body || {};
+  const cleanPrompt = typeof prompt === 'string' ? prompt.trim() : '';
+  const validImages = Array.isArray(images)
+    ? images
+        .filter((img) => img && (typeof img.base64 === 'string' || typeof img.url === 'string'))
+        .slice(0, 3)
+    : [];
+
+  if (!cleanPrompt && validImages.length === 0) {
+    res.status(400).json({ error: 'Message prompt or an image attachment is required.' });
+    return;
+  }
+  if (cleanPrompt.length > 12000) {
+    res.status(400).json({ error: 'Message prompt exceeds 12,000 characters.' });
     return;
   }
 
@@ -93,7 +104,8 @@ router.post('/chat', async (req, res) => {
     const result = await generateAIReply({
       conversationId: typeof conversationId === 'string' ? conversationId : undefined,
       source: 'web',
-      prompt: prompt.trim(),
+      prompt: cleanPrompt || 'Identify and describe everything visible in this attached image clearly.',
+      images: validImages,
       providerOverride: typeof provider === 'string' && provider.trim() ? provider.trim() : undefined,
     });
     res.json(result);

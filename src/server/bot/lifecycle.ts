@@ -1,7 +1,7 @@
 import type { Server as SocketIOServer } from 'socket.io';
 import { ActivityType, ChannelType, PermissionsBitField } from 'discord.js';
 import { db } from '../config/database.ts';
-import { validateDiscordTokenShape } from '../middleware/validation.ts';
+import { validateDiscordTokenShape, validateOutboundEndpoint } from '../middleware/validation.ts';
 import {
   decryptSecret,
   encryptSecret,
@@ -13,7 +13,7 @@ import { logActivity } from '../services/logService.ts';
 import { botRuntime, createDiscordClient } from './client.ts';
 import {
   attachDiscordEvents,
-  buildWelcomeEmbedPayload,
+  buildWelcomeSequencePayloads,
   resolveWelcomeChannelForGuild,
 } from './events.ts';
 import { getPublicCommandSummaries } from './loader.ts';
@@ -21,6 +21,7 @@ import { getPublicCommandSummaries } from './loader.ts';
 interface BotConfigFullRow {
   bot_name: string;
   prefix: string;
+  allow_no_prefix: number;
   application_id: string;
   ai_provider: string;
   auto_reconnect: number;
@@ -31,7 +32,9 @@ interface BotConfigFullRow {
   welcome_channel_id: string;
   welcome_message: string;
   welcome_dm_enabled: number;
+  welcome_video_url: string;
   status_text: string;
+  admin_user_ids: string;
   token_encrypted: string;
   updated_at: string;
 }
@@ -90,7 +93,8 @@ export function getBotStatus() {
     activeCommandCount: commands.filter((c) => c.enabled).length,
     config: {
       bot_name: cfg.bot_name,
-      prefix: cfg.prefix,
+      prefix: cfg.prefix ?? '',
+      allow_no_prefix: Boolean(cfg.allow_no_prefix ?? 1),
       application_id: cfg.application_id,
       ai_provider: cfg.ai_provider,
       auto_reconnect: Boolean(cfg.auto_reconnect),
@@ -101,7 +105,9 @@ export function getBotStatus() {
       welcome_channel_id: cfg.welcome_channel_id || '',
       welcome_message: cfg.welcome_message || '',
       welcome_dm_enabled: Boolean(cfg.welcome_dm_enabled ?? 0),
+      welcome_video_url: cfg.welcome_video_url || '',
       status_text: cfg.status_text,
+      admin_user_ids: cfg.admin_user_ids || '',
       has_token: Boolean(activeToken),
       token_source: savedToken ? 'vault' : envToken ? 'env' : 'none',
       token_hint: activeToken ? maskSecretHint(activeToken) : '',
@@ -113,6 +119,7 @@ export function getBotStatus() {
 export function updateBotConfig(updates: {
   bot_name?: string;
   prefix?: string;
+  allow_no_prefix?: boolean;
   application_id?: string;
   ai_provider?: string;
   auto_reconnect?: boolean;
@@ -123,7 +130,9 @@ export function updateBotConfig(updates: {
   welcome_channel_id?: string;
   welcome_message?: string;
   welcome_dm_enabled?: boolean;
+  welcome_video_url?: string;
   status_text?: string;
+  admin_user_ids?: string;
   token?: string;
   clear_token?: boolean;
 }) {
@@ -144,9 +153,15 @@ export function updateBotConfig(updates: {
   const nextName = typeof updates.bot_name === 'string' && updates.bot_name.trim()
     ? updates.bot_name.trim().slice(0, 64)
     : existing.bot_name;
-  const nextPrefix = typeof updates.prefix === 'string' && updates.prefix.trim()
+  const nextPrefix = typeof updates.prefix === 'string'
     ? updates.prefix.trim().slice(0, 8)
-    : existing.prefix;
+    : (existing.prefix ?? '');
+  const nextAllowNoPrefix =
+    typeof updates.allow_no_prefix === 'boolean'
+      ? updates.allow_no_prefix
+        ? 1
+        : 0
+      : (existing.allow_no_prefix ?? 1);
   const nextAppId = typeof updates.application_id === 'string'
     ? updates.application_id.trim().replace(/[^\d]/g, '').slice(0, 32)
     : existing.application_id;
@@ -193,20 +208,45 @@ export function updateBotConfig(updates: {
         ? 1
         : 0
       : (existing.welcome_dm_enabled ?? 0);
+  let nextWelcomeVideoUrl = existing.welcome_video_url || '';
+  if (typeof updates.welcome_video_url === 'string') {
+    const cleanUrl = updates.welcome_video_url.trim().slice(0, 1000);
+    if (cleanUrl) {
+      const check = validateOutboundEndpoint(cleanUrl);
+      if (!check.valid) {
+        throw new Error(check.error || 'Invalid Welcome Video URL. Please use a valid http(s) URL.');
+      }
+    }
+    nextWelcomeVideoUrl = cleanUrl;
+  }
   const nextStatusText =
     typeof updates.status_text === 'string' ? updates.status_text.trim().slice(0, 128) : existing.status_text;
+  const nextAdminUserIds =
+    typeof updates.admin_user_ids === 'string'
+      ? Array.from(
+          new Set(
+            updates.admin_user_ids
+              .split(/[\s,]+/)
+              .map((id) => id.replace(/[^\d]/g, ''))
+              .filter((id) => id.length >= 15 && id.length <= 24)
+          )
+        )
+          .join(', ')
+          .slice(0, 512)
+      : (existing.admin_user_ids || '');
 
   db.prepare(`
     UPDATE bot_config
-    SET bot_name = ?, prefix = ?, application_id = ?, ai_provider = ?,
+    SET bot_name = ?, prefix = ?, allow_no_prefix = ?, application_id = ?, ai_provider = ?,
         auto_reconnect = ?, respond_to_mentions = ?, message_content_intent = ?,
         server_members_intent = ?, welcome_enabled = ?, welcome_channel_id = ?,
-        welcome_message = ?, welcome_dm_enabled = ?, status_text = ?,
-        token_encrypted = ?, updated_at = datetime('now')
+        welcome_message = ?, welcome_dm_enabled = ?, welcome_video_url = ?, status_text = ?,
+        admin_user_ids = ?, token_encrypted = ?, updated_at = datetime('now')
     WHERE id = 1
   `).run(
     nextName,
     nextPrefix,
+    nextAllowNoPrefix,
     nextAppId,
     nextProvider,
     nextAutoReconnect,
@@ -217,7 +257,9 @@ export function updateBotConfig(updates: {
     nextWelcomeChannel,
     nextWelcomeMessage,
     nextWelcomeDm,
+    nextWelcomeVideoUrl,
     nextStatusText,
+    nextAdminUserIds,
     nextEncryptedToken
   );
 
@@ -291,14 +333,18 @@ export async function sendTestWelcomeMessage(channelId?: string) {
     throw new Error('No writable Discord text channel found. Ensure the bot is in a server with Send Messages permission.');
   }
 
-  const payload = buildWelcomeEmbedPayload({
+  const { cardPayload, videoPayload } = await buildWelcomeSequencePayloads({
     user: client.user,
     guild: targetGuild,
     customMessage: cfg.welcome_message,
     botName: cfg.bot_name,
+    videoUrl: cfg.welcome_video_url,
   });
 
-  await targetChannel.send(payload);
+  await targetChannel.send(cardPayload);
+  if (videoPayload) {
+    await targetChannel.send(videoPayload);
+  }
   logActivity(
     'success',
     'bot',

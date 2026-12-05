@@ -25,34 +25,161 @@ function parseMcpResponseBody(rawText, contentType) {
   }
 }
 
-function buildStatelessPrompt({ systemPrompt, history, prompt }) {
+function encodedByteLength(str) {
+  return encodeURIComponent(str || '').length;
+}
+
+function truncateToEncodedBytes(str, maxBytes) {
+  const clean = String(str || '');
+  if (maxBytes <= 0 || !clean) return '';
+  if (encodedByteLength(clean) <= maxBytes) return clean;
+
+  let lo = 0;
+  let hi = clean.length;
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2);
+    let candidate = clean.slice(0, mid);
+    // Avoid splitting a UTF-16 surrogate pair
+    const lastCode = candidate.charCodeAt(candidate.length - 1);
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+      candidate = candidate.slice(0, -1);
+    }
+    if (encodedByteLength(candidate) <= maxBytes) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+
+  let result = clean.slice(0, lo);
+  const lastCode = result.charCodeAt(result.length - 1);
+  if (lastCode >= 0xd800 && lastCode <= 0xdbff) {
+    result = result.slice(0, -1);
+  }
+  return result.trim();
+}
+
+function compactSystemPrompt(rawSystemPrompt, maxEncodedBytes) {
+  const trimmed = String(rawSystemPrompt || '').trim();
+  if (!trimmed || maxEncodedBytes <= 40) return '';
+
+  const normalized = trimmed
+    .replace(/\r\n/g, '\n')
+    .replace(/^#{1,6}\s*/gm, '')
+    .replace(/\*\*/g, '')
+    .replace(/\n{2,}/g, '\n')
+    .trim();
+
+  if (encodedByteLength(normalized) <= maxEncodedBytes) {
+    return normalized;
+  }
+
+  // Extract high-signal lines (identity, language, core directives) when systemPrompt is large
+  const lines = normalized
+    .split('\n')
+    .map((l) => l.replace(/^[-•*]\s+/, '').trim())
+    .filter(Boolean);
+
+  const selected = [];
+  const seen = new Set();
+  const pushLine = (line) => {
+    if (!line || seen.has(line)) return;
+    seen.add(line);
+    selected.push(line);
+  };
+
+  // Opening identity lines
+  for (const line of lines.slice(0, 8)) {
+    pushLine(line);
+  }
+  // High-signal persona, language, and safety rules
+  for (const line of lines) {
+    if (/never\s+(introduce|say|claim|mention|fabricate|pretend)|identity|tagalog|taglish|english|sacred\s+(ai|team)/i.test(line)) {
+      pushLine(line);
+    }
+  }
+  // Closing directive lines
+  for (const line of lines.slice(-4)) {
+    pushLine(line);
+  }
+
+  const condensed = selected.join(' ');
+  if (encodedByteLength(condensed) <= maxEncodedBytes) {
+    return condensed;
+  }
+  return truncateToEncodedBytes(condensed, maxEncodedBytes);
+}
+
+function buildStatelessPrompt({ systemPrompt, history, prompt, maxEncodedBytes = 2350 }) {
   const cleanPrompt = String(prompt || '').trim();
-  const sections = [];
+  const userPrefix = 'User:\n';
+  const userPrefixBytes = encodedByteLength(userPrefix);
 
-  if (systemPrompt && systemPrompt.trim()) {
-    sections.push(`Instructions: ${systemPrompt.trim()}`);
+  const sysBudgetMax = Math.min(900, Math.floor(maxEncodedBytes * 0.42));
+  const minUserReserved = Math.min(
+    encodedByteLength(cleanPrompt) + userPrefixBytes,
+    Math.max(400, maxEncodedBytes - sysBudgetMax - 60)
+  );
+
+  const availableForSys = Math.max(0, maxEncodedBytes - minUserReserved - 40);
+  const compactSys = compactSystemPrompt(systemPrompt, Math.min(sysBudgetMax, availableForSys));
+  const sysBlock = compactSys ? `System: ${compactSys}` : '';
+  const sysBytes = sysBlock ? encodedByteLength(`${sysBlock}\n\n`) : 0;
+
+  const remainingForUserAndHistory = Math.max(200, maxEncodedBytes - sysBytes);
+  const fittedUserText = truncateToEncodedBytes(
+    cleanPrompt,
+    Math.max(150, remainingForUserAndHistory - userPrefixBytes)
+  );
+  const userBlock = sysBlock ? `${userPrefix}${fittedUserText}` : fittedUserText;
+  const baseBytes = sysBytes + encodedByteLength(userBlock);
+
+  let historyBlock = '';
+  const historyBudget = maxEncodedBytes - baseBytes - 32;
+  if (historyBudget > 140 && Array.isArray(history) && history.length > 0) {
+    const recent = history.slice(-4);
+    const chosen = [];
+    let usedBytes = encodedByteLength('Recent:\n');
+    // Walk newest-to-oldest within budget
+    for (let i = recent.length - 1; i >= 0; i -= 1) {
+      const m = recent[i];
+      const speaker = m.role === 'assistant' ? 'A' : 'U';
+      const snippet = String(m.content || '').replace(/\s+/g, ' ').trim();
+      if (!snippet) continue;
+      const line = `${speaker}: ${truncateToEncodedBytes(snippet, 220)}`;
+      const lineBytes = encodedByteLength(`${line}\n`);
+      if (usedBytes + lineBytes > historyBudget) break;
+      chosen.unshift(line);
+      usedBytes += lineBytes;
+    }
+    if (chosen.length > 0) {
+      historyBlock = `Recent:\n${chosen.join('\n')}`;
+    }
   }
 
-  if (Array.isArray(history) && history.length > 0) {
-    const recent = history.slice(-6).map((m) => {
-      const speaker = m.role === 'assistant' ? 'Assistant' : 'User';
-      return `${speaker}: ${String(m.content || '').slice(0, 500)}`;
-    });
-    sections.push(`Recent context:\n${recent.join('\n')}`);
-  }
-
-  if (sections.length === 0) {
-    return cleanPrompt.slice(0, 8000);
-  }
-
-  const combined = `${sections.join('\n\n')}\n\nUser request:\n${cleanPrompt}`;
-  if (combined.length <= 8000) {
+  const sections = [sysBlock, historyBlock, userBlock].filter(Boolean);
+  const combined = sections.join('\n\n');
+  if (encodedByteLength(combined) <= maxEncodedBytes) {
     return combined;
   }
+  return truncateToEncodedBytes(combined, maxEncodedBytes);
+}
 
-  // Always preserve the current user prompt if history exceeds the 8000 char cap
-  const reserved = Math.min(cleanPrompt.length, 7600);
-  return cleanPrompt.slice(0, reserved);
+function stripHtmlError(rawText) {
+  return String(rawText || '')
+    .replace(/<style[\s\S]*?<\/style>/gi, ' ')
+    .replace(/<script[\s\S]*?<\/script>/gi, ' ')
+    .replace(/<[^>]+>/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function isUriTooLargeError(status, messageText) {
+  return (
+    status === 414 ||
+    /\b414\b/.test(messageText || '') ||
+    /request-uri too large|uri too large/i.test(messageText || '')
+  );
 }
 
 async function callMcpJsonRpc({ endpoint, apiKey, body, sessionId, timeoutMs }) {
@@ -80,6 +207,74 @@ async function callMcpJsonRpc({ endpoint, apiKey, body, sessionId, timeoutMs }) 
   return { response, rpc, rawText, sessionId: nextSessionId };
 }
 
+async function executeMcpPrompt({ targetUrl, apiKey, effectivePrompt, timeoutMs }) {
+  const callPayload = {
+    jsonrpc: '2.0',
+    id: Date.now(),
+    method: 'tools/call',
+    params: {
+      name: 'hasdata_chatgpt_chat_getChatgptAnswer',
+      arguments: {
+        prompt: effectivePrompt,
+      },
+    },
+  };
+
+  let { response, rpc, rawText } = await callMcpJsonRpc({
+    endpoint: targetUrl,
+    apiKey,
+    body: callPayload,
+    timeoutMs,
+  });
+
+  if (
+    !response.ok &&
+    response.status !== 401 &&
+    response.status !== 403 &&
+    response.status !== 414 &&
+    (!rpc || /session|initialize/i.test(JSON.stringify(rpc)))
+  ) {
+    const initRes = await callMcpJsonRpc({
+      endpoint: targetUrl,
+      apiKey,
+      body: {
+        jsonrpc: '2.0',
+        id: Date.now() - 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'sacred-discord-ai-platform', version: '1.0.0' },
+        },
+      },
+      timeoutMs,
+    });
+
+    if (initRes.sessionId) {
+      await callMcpJsonRpc({
+        endpoint: targetUrl,
+        apiKey,
+        sessionId: initRes.sessionId,
+        body: { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
+        timeoutMs,
+      }).catch(() => {});
+
+      const retry = await callMcpJsonRpc({
+        endpoint: targetUrl,
+        apiKey,
+        sessionId: initRes.sessionId,
+        body: callPayload,
+        timeoutMs,
+      });
+      response = retry.response;
+      rpc = retry.rpc;
+      rawText = retry.rawText;
+    }
+  }
+
+  return { response, rpc, rawText };
+}
+
 export default {
   key: 'chatgpt_mcp',
   name: 'GPT',
@@ -92,74 +287,47 @@ export default {
     }
 
     const targetUrl = (endpoint || 'https://mcp.hasdata.com/mcp?apis=chatgpt').trim();
-    const effectivePrompt = buildStatelessPrompt({ systemPrompt, history, prompt });
 
-    const callPayload = {
-      jsonrpc: '2.0',
-      id: Date.now(),
-      method: 'tools/call',
-      params: {
-        name: 'hasdata_chatgpt_chat_getChatgptAnswer',
-        arguments: {
-          prompt: effectivePrompt,
-        },
-      },
-    };
+    // HasData's ChatGPT MCP endpoint forwards prompts over HTTP GET, so stay under nginx URI limits
+    const uriBudgets = [2350, 1550, 980, 620];
+    let response;
+    let rpc;
+    let rawText = '';
 
-    let { response, rpc, rawText } = await callMcpJsonRpc({
-      endpoint: targetUrl,
-      apiKey: resolvedKey,
-      body: callPayload,
-      timeoutMs,
-    });
+    for (let i = 0; i < uriBudgets.length; i += 1) {
+      const effectivePrompt = buildStatelessPrompt({
+        systemPrompt,
+        history,
+        prompt,
+        maxEncodedBytes: uriBudgets[i],
+      });
 
-    // If the MCP endpoint requires an initialized session first, perform initialize handshake and retry once
-    if (
-      !response.ok &&
-      response.status !== 401 &&
-      response.status !== 403 &&
-      (!rpc || /session|initialize/i.test(JSON.stringify(rpc)))
-    ) {
-      const initRes = await callMcpJsonRpc({
-        endpoint: targetUrl,
+      const attempt = await executeMcpPrompt({
+        targetUrl,
         apiKey: resolvedKey,
-        body: {
-          jsonrpc: '2.0',
-          id: Date.now() - 1,
-          method: 'initialize',
-          params: {
-            protocolVersion: '2025-03-26',
-            capabilities: {},
-            clientInfo: { name: 'sacred-discord-ai-platform', version: '1.0.0' },
-          },
-        },
+        effectivePrompt,
         timeoutMs,
       });
 
-      if (initRes.sessionId) {
-        await callMcpJsonRpc({
-          endpoint: targetUrl,
-          apiKey: resolvedKey,
-          sessionId: initRes.sessionId,
-          body: { jsonrpc: '2.0', method: 'notifications/initialized', params: {} },
-          timeoutMs,
-        }).catch(() => {});
+      response = attempt.response;
+      rpc = attempt.rpc;
+      rawText = attempt.rawText;
 
-        const retry = await callMcpJsonRpc({
-          endpoint: targetUrl,
-          apiKey: resolvedKey,
-          sessionId: initRes.sessionId,
-          body: callPayload,
-          timeoutMs,
-        });
-        response = retry.response;
-        rpc = retry.rpc;
-        rawText = retry.rawText;
+      const errMsgCandidate =
+        rpc?.error?.message ||
+        (Array.isArray(rpc?.result?.content)
+          ? rpc.result.content.map((c) => c?.text || '').join(' ')
+          : '') ||
+        rawText;
+
+      if (i < uriBudgets.length - 1 && isUriTooLargeError(response.status, errMsgCandidate)) {
+        continue;
       }
+      break;
     }
 
     if (rpc?.error?.message) {
-      throw new Error(rpc.error.message);
+      throw new Error(stripHtmlError(rpc.error.message).slice(0, 320));
     }
 
     const result = rpc?.result;
@@ -167,11 +335,14 @@ export default {
       const errText = Array.isArray(result.content)
         ? result.content.map((c) => c?.text || '').filter(Boolean).join('\n')
         : '';
-      throw new Error(errText || `GPT provider returned an error (HTTP ${response.status}).`);
+      throw new Error(
+        stripHtmlError(errText).slice(0, 320) || `GPT provider returned an error (HTTP ${response.status}).`
+      );
     }
 
     if (!response.ok && !result) {
-      throw new Error(`GPT provider returned HTTP ${response.status}: ${rawText.slice(0, 240)}`);
+      const cleanErr = stripHtmlError(rawText).slice(0, 240);
+      throw new Error(`GPT provider returned HTTP ${response.status}: ${cleanErr}`);
     }
 
     function extractConversationAndAnswer(payload) {
@@ -210,7 +381,6 @@ export default {
           if (err instanceof Error && err.message.startsWith('GPT provider status:')) {
             throw err;
           }
-          // Only fall back to rawAnswerText if it is plain text, not an unparsed JSON envelope
           if (!rawAnswerText.startsWith('{') && !rawAnswerText.startsWith('[')) {
             extracted = { conversation: null, answer: rawAnswerText };
           }

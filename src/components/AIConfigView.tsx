@@ -12,7 +12,31 @@ interface AIConfigViewProps {
 
 const MODEL_SUGGESTIONS: Record<string, string[]> = {
   chatgpt_mcp: ['gpt-auto'],
+  sacred_hasdata: ['gpt-auto'],
 };
+
+const SACRED_PERSONA_PRESETS: Array<{ label: string; prompt: string }> = [
+  {
+    label: 'Taglish Companion',
+    prompt:
+      'You are Sacred AI, a friendly and natural Discord companion. Match the user’s language (Tagalog, Taglish, or English), keep replies conversational, helpful, and easy to read without sounding robotic.',
+  },
+  {
+    label: 'Chill & Witty',
+    prompt:
+      'You are Sacred AI, a laid-back, witty Discord buddy with great humor. Keep answers clever, concise, and fun while still actually helping the user.',
+  },
+  {
+    label: 'Community Host',
+    prompt:
+      'You are Sacred AI, the warm and welcoming community host of this Discord server. Greet members enthusiastically, answer server questions clearly, and keep the vibe positive.',
+  },
+  {
+    label: 'Direct & Sharp',
+    prompt:
+      'You are Sacred AI, a sharp, direct, no-fluff assistant. Give straight-to-the-point answers with zero filler.',
+  },
+];
 
 export const AIConfigView: React.FC<AIConfigViewProps> = ({
   token,
@@ -185,7 +209,9 @@ export const AIConfigView: React.FC<AIConfigViewProps> = ({
           <div className="min-w-0">
             <h2 className="font-display font-bold text-lg">{current.display_name} Configuration</h2>
             <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5 break-words">
-              Provider adapter: <code className="font-mono">providers/{current.provider_key}.js</code> · Keys remain encrypted on the server
+              {current.provider_key === 'sacred_hasdata'
+                ? 'Used by /sacred command · Powered by HasData with image detection & personalized persona'
+                : `Provider adapter: providers/${current.provider_key}.js · Keys remain encrypted on the server`}
             </p>
           </div>
 
@@ -253,7 +279,9 @@ export const AIConfigView: React.FC<AIConfigViewProps> = ({
                 {current.has_api_key
                   ? `Stored in vault (${current.api_key_hint})`
                   : current.env_key_available
-                    ? 'Using environment secret'
+                    ? current.provider_key === 'sacred_hasdata'
+                      ? 'Sharing GPT HasData key / env secret'
+                      : 'Using environment secret'
                     : 'Not configured'}
               </span>
             </div>
@@ -266,9 +294,11 @@ export const AIConfigView: React.FC<AIConfigViewProps> = ({
                 placeholder={
                   current.has_api_key
                     ? 'Leave blank to keep existing key, or paste new key'
-                    : current.provider_key === 'chatgpt_mcp'
-                      ? 'Paste your GPT API key (stored encrypted server-side)'
-                      : 'Paste API key (stored encrypted server-side)'
+                    : current.provider_key === 'sacred_hasdata'
+                      ? 'Optional — shares your GPT HasData key if left blank'
+                      : current.provider_key === 'chatgpt_mcp'
+                        ? 'Paste your GPT API key (stored encrypted server-side)'
+                        : 'Paste API key (stored encrypted server-side)'
                 }
                 className="flex-1 min-w-0 min-h-[44px] px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] font-mono text-sm focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
               />
@@ -287,19 +317,48 @@ export const AIConfigView: React.FC<AIConfigViewProps> = ({
             </div>
             {current.provider_key === 'chatgpt_mcp' && (
               <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
-                Connects to the GPT endpoint with web search support — no OpenAI billing account required.
+                Connects to the HasData GPT endpoint with web search support — no OpenAI billing account required.
+              </p>
+            )}
+            {current.provider_key === 'sacred_hasdata' && (
+              <p className="text-[11px] text-zinc-500 dark:text-zinc-400 mt-1.5">
+                Powered by HasData. Automatically shares your saved GPT HasData key (or <code className="font-mono">HASDATA_API_KEY</code>) unless you enter a separate key here.
               </p>
             )}
           </div>
 
           <div className="lg:col-span-2">
-            <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300 mb-1.5">
-              System Prompt
-            </label>
+            <div className="flex flex-wrap items-center justify-between gap-2 mb-1.5">
+              <label className="block text-xs font-medium text-zinc-700 dark:text-zinc-300">
+                {current.provider_key === 'sacred_hasdata'
+                  ? 'Personalized Persona & System Instructions'
+                  : 'System Prompt'}
+              </label>
+              {current.provider_key === 'sacred_hasdata' && (
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-zinc-400 mr-1">Presets:</span>
+                  {SACRED_PERSONA_PRESETS.map((preset) => (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setSystemPrompt(preset.prompt)}
+                      className="px-2.5 py-1 rounded-lg bg-zinc-100 dark:bg-white/[0.06] hover:bg-[#5865F2]/15 text-[11px] font-medium text-[#5865F2] dark:text-[#7C88FF] transition-colors cursor-pointer"
+                    >
+                      {preset.label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             <textarea
               rows={4}
               value={systemPrompt}
               onChange={(e) => setSystemPrompt(e.target.value)}
+              placeholder={
+                current.provider_key === 'sacred_hasdata'
+                  ? 'Describe Sacred AI’s custom personality, tone, language (e.g. Taglish), rules, or how it should address you...'
+                  : undefined
+              }
               className="w-full px-3.5 py-2.5 rounded-xl bg-zinc-50 dark:bg-[#0D0E11] border border-zinc-200 dark:border-white/[0.08] text-sm leading-relaxed focus:outline-none focus:ring-2 focus:ring-[#5865F2]/40 focus:border-[#5865F2]"
             />
           </div>

@@ -6,6 +6,7 @@ import {
   loadCommands,
   readCommandSource,
   saveCommandSource,
+  setCommandAdminOnly,
   setCommandEnabled,
 } from '../bot/loader.ts';
 import { emitBotStatus } from '../bot/lifecycle.ts';
@@ -65,6 +66,22 @@ router.patch('/:name/toggle', async (req, res) => {
   res.json({ commands: getPublicCommandSummaries() });
 });
 
+router.patch('/:name/admin-only', (req, res) => {
+  const { name } = req.params;
+  const { admin_only } = req.body || {};
+  if (typeof admin_only !== 'boolean') {
+    res.status(400).json({ error: 'Boolean `admin_only` field is required.' });
+    return;
+  }
+  const ok = setCommandAdminOnly(name, admin_only);
+  if (!ok) {
+    res.status(404).json({ error: `Command '${name}' not found.` });
+    return;
+  }
+  emitBotStatus();
+  res.json({ commands: getPublicCommandSummaries() });
+});
+
 router.get('/:filename/source', (req, res) => {
   try {
     const code = readCommandSource(req.params.filename);
@@ -92,7 +109,7 @@ router.put('/:filename/source', async (req, res) => {
 
 router.post('/', async (req, res) => {
   try {
-    const { filename, code } = req.body || {};
+    const { filename, code, admin_only } = req.body || {};
     if (!isNonEmptyString(filename, 40) || !isValidCommandFilename(filename)) {
       res.status(400).json({
         error: 'Filename must be lowercase letters, numbers, dashes, or underscores ending in .js (e.g. quote.js).',
@@ -103,7 +120,13 @@ router.post('/', async (req, res) => {
       res.status(400).json({ error: 'Command source code is required.' });
       return;
     }
-    await saveCommandSource(filename, code);
+    const loaded = await saveCommandSource(filename, code);
+    if (typeof admin_only === 'boolean') {
+      const target = loaded.find((c) => c.filename === filename);
+      if (target) {
+        setCommandAdminOnly(target.name, admin_only);
+      }
+    }
     await resyncSlashCommandsIfReady();
     emitBotStatus();
     res.status(201).json({ commands: getPublicCommandSummaries() });

@@ -29,24 +29,37 @@ export default {
       type: 'boolean',
       required: false,
     },
+    {
+      name: 'video_url',
+      description: 'Admin: welcome video URL (Google Drive or MP4), or "off" to disable',
+      type: 'string',
+      required: false,
+    },
   ],
   async execute(ctx) {
     const slashUser = ctx.interaction?.options?.getUser('user') || null;
     const slashChannel = ctx.interaction?.options?.getChannel('channel') || null;
     const slashMessage = ctx.interaction?.options?.getString('message') || '';
     const slashAutoEnabled = ctx.interaction?.options?.getBoolean('auto_enabled');
+    const slashVideoUrl = ctx.interaction?.options?.getString('video_url');
 
-    // Prefix setup shortcut: !welcome setup #channel optional message | !welcome on | !welcome off
+    // Prefix setup shortcut: !welcome setup #channel optional message | !welcome on | !welcome off | !welcome video <url|off>
     const firstArg = ctx.args[0]?.toLowerCase() || '';
     const isPrefixToggle = !ctx.isInteraction && (firstArg === 'on' || firstArg === 'off');
     const isPrefixSetup = !ctx.isInteraction && firstArg === 'setup';
+    const isPrefixVideo = !ctx.isInteraction && firstArg === 'video' && ctx.args.length >= 2;
     const isConfiguring =
-      Boolean(slashChannel) || typeof slashAutoEnabled === 'boolean' || isPrefixToggle || isPrefixSetup;
+      Boolean(slashChannel) ||
+      typeof slashAutoEnabled === 'boolean' ||
+      typeof slashVideoUrl === 'string' ||
+      isPrefixToggle ||
+      isPrefixSetup ||
+      isPrefixVideo;
 
     if (isConfiguring) {
-      if (ctx.guildId && !ctx.hasManageGuild) {
+      if (ctx.guildId && !ctx.hasManageGuild && !ctx.isAdmin) {
         await ctx.reply({
-          content: 'You need the **Manage Server** permission to change auto-welcome settings.',
+          content: 'You need **Manage Server** permission (or Bot Admin access) to change auto-welcome settings.',
           ephemeral: true,
         });
         return;
@@ -55,9 +68,18 @@ export default {
       let nextChannelId = slashChannel?.id;
       let nextMessage = slashMessage.trim() || undefined;
       let nextEnabled = typeof slashAutoEnabled === 'boolean' ? slashAutoEnabled : undefined;
+      let nextVideoUrl =
+        typeof slashVideoUrl === 'string'
+          ? slashVideoUrl.trim().toLowerCase() === 'off'
+            ? ''
+            : slashVideoUrl.trim()
+          : undefined;
 
       if (isPrefixToggle) {
         nextEnabled = firstArg === 'on';
+      } else if (isPrefixVideo) {
+        const rawVid = ctx.args.slice(1).join(' ').trim();
+        nextVideoUrl = rawVid.toLowerCase() === 'off' || rawVid.toLowerCase() === 'none' ? '' : rawVid;
       } else if (isPrefixSetup) {
         nextEnabled = true;
         const mentionedChannel = ctx.message?.mentions?.channels?.first();
@@ -85,9 +107,11 @@ export default {
         welcome_enabled: nextEnabled,
         welcome_channel_id: nextChannelId,
         welcome_message: nextMessage,
+        welcome_video_url: nextVideoUrl,
       });
 
       const channelLabel = updated.welcome_channel_id ? `<#${updated.welcome_channel_id}>` : 'Auto-detect (#welcome / #general)';
+      const videoLabel = updated.welcome_video_url ? 'Configured (attaches MP4 video)' : 'Disabled (card only)';
       const intentWarning =
         updated.welcome_enabled && !updated.server_members_intent
           ? '\n\n> **Important:** Turn on **Server Members Intent** in **Bot Settings** (and in the Discord Developer Portal) so the bot automatically receives member join events.'
@@ -110,6 +134,11 @@ export default {
                 inline: true,
               },
               {
+                name: 'Welcome Video',
+                value: videoLabel,
+                inline: true,
+              },
+              {
                 name: 'Template',
                 value: updated.welcome_message,
               },
@@ -121,12 +150,23 @@ export default {
       return;
     }
 
-    // Manual greeting / preview card (works without Server Members Intent!)
+    // Manual greeting / preview card with video attachment (works without Server Members Intent!)
+    await ctx.sendTyping();
+
     const mentionedUser = ctx.message?.mentions?.users?.first() || null;
     const targetUser = slashUser || mentionedUser || ctx.author;
     const customMsg =
       slashMessage.trim() ||
       (!ctx.isInteraction && !mentionedUser && ctx.args.length > 0 ? ctx.args.join(' ').trim() : undefined);
+
+    if (ctx.buildWelcomeSequencePayloads) {
+      const { cardPayload, videoPayload } = await ctx.buildWelcomeSequencePayloads(targetUser, ctx.guild, customMsg);
+      await ctx.reply(cardPayload);
+      if (videoPayload) {
+        await ctx.followUp(videoPayload);
+      }
+      return;
+    }
 
     const payload = ctx.buildWelcomeEmbedPayload(targetUser, ctx.guild, customMsg);
     await ctx.reply(payload);
