@@ -54,6 +54,74 @@ import {
   leaveStrangerChat,
   nextStranger,
 } from '../services/strangerService.ts';
+import {
+  addAutoResponder,
+  buildConfessionPanelPayload,
+  buildVerifyPanelPayload,
+  checkAutoRespondersOnMessage,
+  createReminder,
+  createSuggestion,
+  deleteAutoResponderByTrigger,
+  deleteReminder,
+  getVerifyConfig,
+  handleAfkOnMessage,
+  handleExtrasButtonInteraction,
+  handleExtrasModalInteraction,
+  listAutoResponders,
+  listReminders,
+  parseDurationToMs,
+  setAfkStatus,
+  setServerVerificationLock,
+  submitConfession,
+  updateConfessionConfig,
+  updateSuggestionConfig,
+  updateVerifyConfig,
+} from '../services/extrasService.ts';
+import {
+  buildApplyModal,
+  buildApplyPanelPayload,
+  formatDurationCompact,
+  getSuiteConfig,
+  getUserVoiceTime,
+  getUserVouches,
+  getVoiceTimeLeaderboard,
+  getVouchLeaderboard,
+  giveVouch,
+  handleBoosterMemberUpdate,
+  handleSuiteButtonInteraction,
+  handleSuiteMessageCreate,
+  handleSuiteModalInteraction,
+  handleSuiteVoiceStateUpdate,
+  sendTestBoosterAlert,
+  submitMemberReport,
+  toggleChannelRule,
+  updateSuiteConfig,
+} from '../services/communitySuiteService.ts';
+import {
+  addModNote,
+  buildEmbedModal,
+  cacheGuildInvites,
+  deleteModNote,
+  getInviteLeaderboard,
+  getServerToolsConfig,
+  getUserInviteStats,
+  handleAutoReactMessage,
+  handleAutoRoleOnJoin,
+  handleGhostPingDelete,
+  handleGoodbyeMemberRemove,
+  handleInviteMemberJoin,
+  handleServerToolsModalInteraction,
+  listModNotes,
+  parseEmojiInput,
+  removeAutoReactChannel,
+  removeCachedInvite,
+  sendCustomEmbed,
+  sendTestGoodbyeAlert,
+  setAutoReactChannel,
+  updateCachedInvite,
+  updateServerToolsConfig,
+  warmAllGuildInvites,
+} from '../services/serverToolsService.ts';
 import { botRuntime } from './client.ts';
 import {
   findCommandByNameOrAlias,
@@ -539,6 +607,10 @@ function applySlashOption(builder: SlashCommandBuilder, spec: SlashOptionSpec): 
     builder.addUserOption((opt) => opt.setName(optName).setDescription(optDesc).setRequired(req));
     return;
   }
+  if (spec.type === 'role') {
+    builder.addRoleOption((opt) => opt.setName(optName).setDescription(optDesc).setRequired(req));
+    return;
+  }
   if (spec.type === 'channel') {
     builder.addChannelOption((opt) =>
       opt
@@ -709,7 +781,7 @@ async function syncSlashCommands(client: Client, cfg: BotConfigRow): Promise<voi
   if (!client.user) return;
   try {
     const commands = getPublicCommandSummaries().filter((c) => c.enabled);
-    const slashPayload = commands.slice(0, 25).map((cmd) => {
+    const slashPayload = commands.slice(0, 100).map((cmd) => {
       const builder = new SlashCommandBuilder()
         .setName(cmd.name.slice(0, 32))
         .setDescription(cmd.description.slice(0, 100) || 'Bot command');
@@ -770,10 +842,12 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
     );
     emitStatus();
     await syncSlashCommands(readyClient, cfg);
+    warmAllGuildInvites(readyClient).catch(() => {});
   });
 
   client.on('guildCreate', (guild) => {
     logActivity('success', 'bot', `Bot joined Discord server '${guild.name}' (${guild.memberCount || 0} members)`);
+    cacheGuildInvites(guild).catch(() => {});
     emitStatus();
   });
 
@@ -782,11 +856,33 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
     emitStatus();
   });
 
+  client.on('inviteCreate', (invite) => {
+    if (!invite.guild) return;
+    updateCachedInvite(
+      invite.guild.id,
+      invite.code,
+      invite.uses ?? 0,
+      invite.inviter?.id || '',
+      invite.inviter?.username || 'Unknown'
+    );
+  });
+
+  client.on('inviteDelete', (invite) => {
+    if (!invite.guild) return;
+    removeCachedInvite(invite.guild.id, invite.code);
+  });
+
   client.on('guildMemberAdd', async (member) => {
     try {
+      handleAutoRoleOnJoin(member).catch((err) => {
+        logActivity('warn', 'bot', 'Auto-role on join error', err);
+      });
       if (member.user.bot) return;
       const raidCheck = await checkRaidOnMemberJoin(member);
       if (raidCheck.blocked) return;
+      handleInviteMemberJoin(member).catch((err) => {
+        logActivity('warn', 'bot', 'Invite tracker join error', err);
+      });
       const cfg = getSafeBotConfig();
       if (!cfg.welcome_enabled) return;
 
@@ -825,6 +921,38 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
       }
     } catch (err) {
       logActivity('error', 'bot', `Auto-welcome failed for ${member.user?.tag || 'member'}`, err);
+    }
+  });
+
+  client.on('guildMemberUpdate', async (oldMember, newMember) => {
+    try {
+      await handleBoosterMemberUpdate(oldMember, newMember);
+    } catch (err) {
+      logActivity('warn', 'bot', 'Booster thank-you handler error', err);
+    }
+  });
+
+  client.on('voiceStateUpdate', (oldState, newState) => {
+    try {
+      handleSuiteVoiceStateUpdate(oldState, newState);
+    } catch (err) {
+      logActivity('warn', 'bot', 'Voice time tracker error', err);
+    }
+  });
+
+  client.on('guildMemberRemove', async (member) => {
+    try {
+      await handleGoodbyeMemberRemove(member);
+    } catch (err) {
+      logActivity('warn', 'bot', 'Goodbye handler error', err);
+    }
+  });
+
+  client.on('messageDelete', async (message) => {
+    try {
+      await handleGhostPingDelete(message);
+    } catch (err) {
+      logActivity('warn', 'bot', 'Ghost ping detector error', err);
     }
   });
 
@@ -966,6 +1094,21 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
       } catch (strangerErr) {
         logActivity('warn', 'bot', 'Stranger chat DM relay error', strangerErr);
       }
+    } else {
+      handleAfkOnMessage(message, configuredPrefix).catch((afkErr) => {
+        logActivity('warn', 'bot', 'AFK handler error', afkErr);
+      });
+
+      try {
+        const suiteConsumed = await handleSuiteMessageCreate(message, cfg.admin_user_ids);
+        if (suiteConsumed) return;
+      } catch (suiteErr) {
+        logActivity('warn', 'bot', 'Community suite message handler error', suiteErr);
+      }
+
+      handleAutoReactMessage(message).catch((reactErr) => {
+        logActivity('warn', 'bot', 'Auto-react handler error', reactErr);
+      });
     }
 
     const botMention = client.user ? `<@${client.user.id}>` : '';
@@ -1039,7 +1182,14 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
     const args = parts;
 
     const cmd = findCommandByNameOrAlias(cmdName);
-    if (!cmd) return;
+    if (!cmd) {
+      if (message.guildId) {
+        checkAutoRespondersOnMessage(message, configuredPrefix).catch((arErr) => {
+          logActivity('warn', 'bot', 'Auto-responder error', arErr);
+        });
+      }
+      return;
+    }
 
     if (!isCommandEnabled(cmd.name)) {
       await message.reply(`Command \`${usedPrefix}${cmd.name}\` is currently disabled by the bot owner.`);
@@ -1144,6 +1294,80 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
           getState: getUserStrangerState,
           buildPanelPayload: buildStrangerPanelPayload,
         },
+        extras: {
+          setAfk: setAfkStatus,
+          buildConfessionPanel: buildConfessionPanelPayload,
+          updateConfessionConfig,
+          submitConfession: (p: { guildId: string; fallbackChannelId: string; authorId: string; content: string }) =>
+            submitConfession(client, p),
+          listAutoResponders,
+          addAutoResponder,
+          removeAutoResponderByTrigger: deleteAutoResponderByTrigger,
+          getVerifyConfig,
+          updateVerifyConfig: (patch: Parameters<typeof updateVerifyConfig>[0]) =>
+            updateVerifyConfig(patch, client),
+          buildVerifyPanel: buildVerifyPanelPayload,
+          setServerVerificationLock: (channelId: string, lock: boolean) =>
+            setServerVerificationLock(client, channelId, lock),
+          updateSuggestionConfig,
+          createSuggestion: (p: {
+            guildId: string;
+            fallbackChannelId: string;
+            authorId: string;
+            authorTag: string;
+            content: string;
+          }) => createSuggestion(client, p),
+          listReminders,
+          createReminder,
+          deleteReminder,
+          parseDuration: parseDurationToMs,
+        },
+        suite: {
+          getConfig: getSuiteConfig,
+          updateConfig: updateSuiteConfig,
+          toggleChannelRule,
+          submitReport: (p: {
+            guildId: string;
+            channelId: string;
+            reporterId: string;
+            reporterTag: string;
+            targetId: string;
+            targetTag: string;
+            reason: string;
+          }) => submitMemberReport(client, p),
+          buildApplyPanel: buildApplyPanelPayload,
+          buildApplyModal,
+          giveVouch,
+          getUserVouches,
+          getVouchLeaderboard,
+          getUserVoiceTime,
+          getVoiceTimeLeaderboard,
+          formatDuration: formatDurationCompact,
+          sendTestBooster: (channelId: string) => sendTestBoosterAlert(client, channelId),
+        },
+        tools: {
+          getConfig: getServerToolsConfig,
+          updateConfig: (patch: Parameters<typeof updateServerToolsConfig>[0]) =>
+            updateServerToolsConfig(patch, client),
+          sendTestGoodbye: (channelId: string) => sendTestGoodbyeAlert(client, channelId),
+          getUserInvites: getUserInviteStats,
+          getInviteLeaderboard,
+          parseEmojis: parseEmojiInput,
+          setAutoReact: setAutoReactChannel,
+          removeAutoReact: removeAutoReactChannel,
+          buildEmbedModal,
+          sendEmbed: (p: {
+            channelId: string;
+            title: string;
+            description: string;
+            color?: string;
+            footer?: string;
+            imageUrl?: string;
+          }) => sendCustomEmbed(client, p),
+          addModNote,
+          listModNotes,
+          deleteModNote,
+        },
         ...buildWelcomeHelper(cfg),
         reply: async (payload: ReplyPayload) => {
           if (typeof payload === 'string') {
@@ -1193,11 +1417,43 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
   });
 
   client.on('interactionCreate', async (interaction: Interaction) => {
+    if (interaction.isModalSubmit()) {
+      try {
+        const handledExtras = await handleExtrasModalInteraction(interaction);
+        if (!handledExtras) {
+          const handledSuite = await handleSuiteModalInteraction(interaction);
+          if (!handledSuite) {
+            await handleServerToolsModalInteraction(interaction);
+          }
+        }
+      } catch (modalErr) {
+        logActivity('warn', 'bot', 'Modal submit failed', modalErr);
+        if (!interaction.replied && !interaction.deferred) {
+          await interaction
+            .reply({ content: 'Something went wrong processing that form.', ephemeral: true })
+            .catch(() => {});
+        }
+      }
+      return;
+    }
     if (interaction.isButton()) {
       try {
+        const cfgForBtn = getSafeBotConfig();
         const handledStranger = await handleStrangerButtonInteraction(interaction);
         if (!handledStranger) {
-          await handleCommunityButtonInteraction(interaction);
+          const handledExtras = await handleExtrasButtonInteraction(
+            interaction,
+            cfgForBtn.admin_user_ids
+          );
+          if (!handledExtras) {
+            const handledSuite = await handleSuiteButtonInteraction(
+              interaction,
+              cfgForBtn.admin_user_ids
+            );
+            if (!handledSuite) {
+              await handleCommunityButtonInteraction(interaction);
+            }
+          }
         }
       } catch (btnErr) {
         logActivity('warn', 'bot', 'Button interaction failed', btnErr);
@@ -1415,6 +1671,80 @@ export function attachDiscordEvents(client: Client, emitStatus: () => void): voi
           getStats: getStrangerStats,
           getState: getUserStrangerState,
           buildPanelPayload: buildStrangerPanelPayload,
+        },
+        extras: {
+          setAfk: setAfkStatus,
+          buildConfessionPanel: buildConfessionPanelPayload,
+          updateConfessionConfig,
+          submitConfession: (p: { guildId: string; fallbackChannelId: string; authorId: string; content: string }) =>
+            submitConfession(client, p),
+          listAutoResponders,
+          addAutoResponder,
+          removeAutoResponderByTrigger: deleteAutoResponderByTrigger,
+          getVerifyConfig,
+          updateVerifyConfig: (patch: Parameters<typeof updateVerifyConfig>[0]) =>
+            updateVerifyConfig(patch, client),
+          buildVerifyPanel: buildVerifyPanelPayload,
+          setServerVerificationLock: (channelId: string, lock: boolean) =>
+            setServerVerificationLock(client, channelId, lock),
+          updateSuggestionConfig,
+          createSuggestion: (p: {
+            guildId: string;
+            fallbackChannelId: string;
+            authorId: string;
+            authorTag: string;
+            content: string;
+          }) => createSuggestion(client, p),
+          listReminders,
+          createReminder,
+          deleteReminder,
+          parseDuration: parseDurationToMs,
+        },
+        suite: {
+          getConfig: getSuiteConfig,
+          updateConfig: updateSuiteConfig,
+          toggleChannelRule,
+          submitReport: (p: {
+            guildId: string;
+            channelId: string;
+            reporterId: string;
+            reporterTag: string;
+            targetId: string;
+            targetTag: string;
+            reason: string;
+          }) => submitMemberReport(client, p),
+          buildApplyPanel: buildApplyPanelPayload,
+          buildApplyModal,
+          giveVouch,
+          getUserVouches,
+          getVouchLeaderboard,
+          getUserVoiceTime,
+          getVoiceTimeLeaderboard,
+          formatDuration: formatDurationCompact,
+          sendTestBooster: (channelId: string) => sendTestBoosterAlert(client, channelId),
+        },
+        tools: {
+          getConfig: getServerToolsConfig,
+          updateConfig: (patch: Parameters<typeof updateServerToolsConfig>[0]) =>
+            updateServerToolsConfig(patch, client),
+          sendTestGoodbye: (channelId: string) => sendTestGoodbyeAlert(client, channelId),
+          getUserInvites: getUserInviteStats,
+          getInviteLeaderboard,
+          parseEmojis: parseEmojiInput,
+          setAutoReact: setAutoReactChannel,
+          removeAutoReact: removeAutoReactChannel,
+          buildEmbedModal,
+          sendEmbed: (p: {
+            channelId: string;
+            title: string;
+            description: string;
+            color?: string;
+            footer?: string;
+            imageUrl?: string;
+          }) => sendCustomEmbed(client, p),
+          addModNote,
+          listModNotes,
+          deleteModNote,
         },
         ...buildWelcomeHelper(cfg),
         reply: sendSlashReply,

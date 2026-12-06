@@ -8,7 +8,7 @@ import { logActivity } from '../services/logService.ts';
 export interface SlashOptionSpec {
   name: string;
   description: string;
-  type: 'string' | 'user' | 'channel' | 'boolean' | 'integer' | 'attachment';
+  type: 'string' | 'user' | 'role' | 'channel' | 'boolean' | 'integer' | 'attachment';
   required?: boolean;
   choices?: Array<{ name: string; value: string }>;
 }

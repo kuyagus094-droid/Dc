@@ -24,6 +24,8 @@ export function createDiscordClient(
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.DirectMessages,
+    GatewayIntentBits.GuildVoiceStates,
+    GatewayIntentBits.GuildInvites,
   ];
   if (enableMessageContent) {
     intents.push(GatewayIntentBits.MessageContent);

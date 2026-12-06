@@ -414,6 +414,104 @@ export async function initializeDatabase(): Promise<void> {
       ended_at TEXT NOT NULL DEFAULT ''
     );
 
+    CREATE TABLE IF NOT EXISTS confession_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      channel_id TEXT NOT NULL DEFAULT '',
+      require_approval INTEGER NOT NULL DEFAULT 0,
+      mod_channel_id TEXT NOT NULL DEFAULT '',
+      filter_profanity INTEGER NOT NULL DEFAULT 1,
+      counter INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS confessions (
+      id TEXT PRIMARY KEY,
+      number INTEGER NOT NULL DEFAULT 0,
+      guild_id TEXT NOT NULL DEFAULT '',
+      channel_id TEXT NOT NULL DEFAULT '',
+      message_id TEXT NOT NULL DEFAULT '',
+      author_id TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'approved' CHECK (status IN ('pending', 'approved', 'rejected')),
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS afk_users (
+      guild_id TEXT NOT NULL,
+      user_id TEXT NOT NULL,
+      user_tag TEXT NOT NULL DEFAULT '',
+      reason TEXT NOT NULL DEFAULT 'AFK',
+      since_at TEXT NOT NULL DEFAULT (datetime('now')),
+      PRIMARY KEY (guild_id, user_id)
+    );
+
+    CREATE TABLE IF NOT EXISTS auto_responders (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      guild_id TEXT NOT NULL DEFAULT '',
+      trigger_text TEXT NOT NULL,
+      match_type TEXT NOT NULL DEFAULT 'contains' CHECK (match_type IN ('contains', 'exact', 'startswith')),
+      response_text TEXT NOT NULL,
+      use_embed INTEGER NOT NULL DEFAULT 1,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      hit_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS verify_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      role_id TEXT NOT NULL DEFAULT '',
+      role_name TEXT NOT NULL DEFAULT '',
+      channel_id TEXT NOT NULL DEFAULT '',
+      require_captcha INTEGER NOT NULL DEFAULT 1,
+      panel_title TEXT NOT NULL DEFAULT 'Server Verification',
+      panel_description TEXT NOT NULL DEFAULT 'Click **Verify Me** below to unlock access to all server channels.',
+      verified_count INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS suggestion_config (
+      id INTEGER PRIMARY KEY CHECK (id = 1),
+      enabled INTEGER NOT NULL DEFAULT 1,
+      channel_id TEXT NOT NULL DEFAULT '',
+      counter INTEGER NOT NULL DEFAULT 0,
+      updated_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS suggestions (
+      id TEXT PRIMARY KEY,
+      number INTEGER NOT NULL DEFAULT 0,
+      guild_id TEXT NOT NULL DEFAULT '',
+      channel_id TEXT NOT NULL DEFAULT '',
+      message_id TEXT NOT NULL DEFAULT '',
+      author_id TEXT NOT NULL DEFAULT '',
+      author_tag TEXT NOT NULL DEFAULT '',
+      content TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'approved', 'denied', 'implemented')),
+      staff_note TEXT NOT NULL DEFAULT '',
+      upvotes_json TEXT NOT NULL DEFAULT '[]',
+      downvotes_json TEXT NOT NULL DEFAULT '[]',
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
+    CREATE TABLE IF NOT EXISTS reminders (
+      id TEXT PRIMARY KEY,
+      guild_id TEXT NOT NULL DEFAULT '',
+      channel_id TEXT NOT NULL DEFAULT '',
+      user_id TEXT NOT NULL DEFAULT '',
+      user_tag TEXT NOT NULL DEFAULT '',
+      target_type TEXT NOT NULL DEFAULT 'channel' CHECK (target_type IN ('channel', 'dm')),
+      title TEXT NOT NULL DEFAULT '',
+      message TEXT NOT NULL,
+      next_run_at TEXT NOT NULL,
+      interval_minutes INTEGER NOT NULL DEFAULT 0,
+      enabled INTEGER NOT NULL DEFAULT 1,
+      last_sent_at TEXT NOT NULL DEFAULT '',
+      run_count INTEGER NOT NULL DEFAULT 0,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
+
     CREATE INDEX IF NOT EXISTS idx_messages_conv ON messages(conversation_id, created_at);
     CREATE INDEX IF NOT EXISTS idx_logs_created ON activity_logs(created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_conversations_source ON conversations(source, updated_at DESC);
@@ -422,12 +520,18 @@ export async function initializeDatabase(): Promise<void> {
     CREATE INDEX IF NOT EXISTS idx_giveaways_status ON giveaways(status, ends_at);
     CREATE INDEX IF NOT EXISTS idx_tickets_status ON tickets(status, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_stranger_sessions_status ON stranger_sessions(status, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_reminders_due ON reminders(enabled, next_run_at);
+    CREATE INDEX IF NOT EXISTS idx_suggestions_created ON suggestions(created_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_confessions_created ON confessions(created_at DESC);
   `);
 
   db.prepare(`INSERT OR IGNORE INTO level_config (id) VALUES (1)`).run();
   db.prepare(`INSERT OR IGNORE INTO ticket_config (id) VALUES (1)`).run();
   db.prepare(`INSERT OR IGNORE INTO security_shield (id) VALUES (1)`).run();
   db.prepare(`INSERT OR IGNORE INTO stranger_config (id) VALUES (1)`).run();
+  db.prepare(`INSERT OR IGNORE INTO confession_config (id) VALUES (1)`).run();
+  db.prepare(`INSERT OR IGNORE INTO verify_config (id) VALUES (1)`).run();
+  db.prepare(`INSERT OR IGNORE INTO suggestion_config (id) VALUES (1)`).run();
 
   // Seed default strict moderation rules if empty
   const existingModRules = db.prepare('SELECT id FROM moderation_rules WHERE id = 1').get();
@@ -672,6 +776,13 @@ export function resetDatabaseData(options: ResetDatabaseOptions = {}): ResetData
     const tickets = db.prepare(`DELETE FROM tickets`).run().changes;
     db.prepare(`DELETE FROM stranger_queue`).run();
     db.prepare(`DELETE FROM stranger_sessions`).run();
+    db.prepare(`DELETE FROM confessions`).run();
+    db.prepare(`DELETE FROM afk_users`).run();
+    db.prepare(`DELETE FROM suggestions`).run();
+    db.prepare(`DELETE FROM reminders`).run();
+    db.prepare(`UPDATE confession_config SET counter = 0 WHERE id = 1`).run();
+    db.prepare(`UPDATE suggestion_config SET counter = 0 WHERE id = 1`).run();
+    db.prepare(`UPDATE verify_config SET verified_count = 0 WHERE id = 1`).run();
     db.prepare(`UPDATE commands_config SET usage_count = 0, last_used_at = NULL`).run();
 
     let rolePanels = 0;
@@ -679,6 +790,7 @@ export function resetDatabaseData(options: ResetDatabaseOptions = {}): ResetData
     if (options.includePanelsAndRewards) {
       rolePanels = db.prepare(`DELETE FROM role_panels`).run().changes;
       levelRoleRewards = db.prepare(`DELETE FROM level_role_rewards`).run().changes;
+      db.prepare(`DELETE FROM auto_responders`).run();
     }
 
     db.prepare(

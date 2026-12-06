@@ -313,7 +313,7 @@ export const AccountSettingsView: React.FC<AccountSettingsViewProps> = ({
             </div>
             <div className="flex items-center justify-between py-1.5 border-b border-zinc-100 dark:border-white/[0.05]">
               <span>Session Token</span>
-              <span className="font-medium text-zinc-900 dark:text-zinc-100">Active (In-Memory)</span>
+              <span className="font-medium text-zinc-900 dark:text-zinc-100">Active (Persistent · 30d)</span>
             </div>
           </div>
 

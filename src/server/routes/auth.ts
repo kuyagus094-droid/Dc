@@ -29,7 +29,7 @@ router.get('/status', (req, res) => {
   });
 });
 
-router.post('/setup', (req, res) => {
+router.post('/setup', async (req, res) => {
   const { password } = req.body || {};
   if (!isNonEmptyString(password, 128)) {
     res.status(400).json({ error: 'A valid password (minimum 8 characters) is required.' });
@@ -40,10 +40,13 @@ router.post('/setup', (req, res) => {
     res.status(400).json({ error: result.error });
     return;
   }
+  if (getDatabaseSyncStatus().mode === 'postgresql') {
+    await flushDatabaseToPostgres(true);
+  }
   res.json({ token: result.token });
 });
 
-router.post('/login', (req, res) => {
+router.post('/login', async (req, res) => {
   const { password } = req.body || {};
   if (!isNonEmptyString(password, 128)) {
     res.status(400).json({ error: 'Password is required.' });
@@ -53,6 +56,9 @@ router.post('/login', (req, res) => {
   if (!result.ok) {
     res.status(401).json({ error: result.error });
     return;
+  }
+  if (getDatabaseSyncStatus().mode === 'postgresql') {
+    await flushDatabaseToPostgres(true);
   }
   res.json({ token: result.token });
 });
@@ -106,9 +112,12 @@ router.post('/reset-db', requireAuth, async (req, res) => {
   }
 });
 
-router.post('/logout', requireAuth, (req, res) => {
+router.post('/logout', requireAuth, async (req, res) => {
   const token = extractBearerToken(req.headers.authorization);
   revokeSessionToken(token);
+  if (getDatabaseSyncStatus().mode === 'postgresql') {
+    await flushDatabaseToPostgres(true);
+  }
   res.json({ ok: true });
 });
 

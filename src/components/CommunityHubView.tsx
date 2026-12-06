@@ -11,15 +11,20 @@ import {
   Save,
   Send,
   Shield,
+  SlidersHorizontal,
   Sparkles,
   Tags,
   Ticket,
   Trash2,
   Trophy,
   Users,
+  Wrench,
   X,
 } from 'lucide-react';
 import { apiRequest } from '../lib/api';
+import { ServerExtrasPanel } from './ServerExtrasPanel';
+import { CommunitySuitePanel } from './CommunitySuitePanel';
+import { ServerToolsPanel } from './ServerToolsPanel';
 import type {
   BotStatus,
   GiveawayItem,
@@ -36,7 +41,7 @@ import type {
   UserLevelEntry,
 } from '../types';
 
-type HubTab = 'levels' | 'giveaways' | 'roles' | 'tickets' | 'stranger' | 'shield';
+type HubTab = 'levels' | 'giveaways' | 'roles' | 'tickets' | 'stranger' | 'utilities' | 'suite' | 'tools' | 'shield';
 
 interface CommunityHubViewProps {
   token: string;
@@ -607,6 +612,9 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
     { id: 'roles', label: 'Button Roles', icon: Tags },
     { id: 'tickets', label: 'Tickets', icon: Ticket },
     { id: 'stranger', label: 'Stranger Chat', icon: Users },
+    { id: 'utilities', label: 'Server Utilities', icon: Wrench },
+    { id: 'suite', label: 'Community Plus', icon: Sparkles },
+    { id: 'tools', label: 'Server Tools', icon: SlidersHorizontal },
     { id: 'shield', label: 'Anti-Spam & Raid', icon: Shield },
   ];
 
@@ -623,7 +631,10 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
             <span>Community &amp; Shield</span>
           </h2>
           <p className="text-xs text-zinc-500 dark:text-zinc-400 mt-0.5">
-            Commands: <span className="font-mono">/rank · /leaderboard · /giveaway · /roles · /ticket · /stranger</span>
+            Commands:{' '}
+            <span className="font-mono">
+              /rank · /leaderboard · /giveaway · /roles · /ticket · /stranger · /confess · /afk · /autorespond · /verify · /suggest · /remind
+            </span>
           </p>
         </div>
         <button type="button" onClick={loadOverview} disabled={loading} className={GHOST_BTN}>
@@ -1804,7 +1815,22 @@ export const CommunityHubView: React.FC<CommunityHubViewProps> = ({
         </div>
       )}
 
-      {/* TAB 6: ANTI-SPAM, ANTI-LINK & RAID PROTECTION */}
+      {/* TAB 6: SERVER UTILITIES (Confessions, AFK, Auto-Responder, Verification, Suggestions, Reminders) */}
+      {tab === 'utilities' && (
+        <ServerExtrasPanel token={token} botStatus={botStatus} onUnauthorized={onUnauthorized} />
+      )}
+
+      {/* TAB 6B: COMMUNITY PLUS (Reports, Staff Apps, Vouches, Media-Only, Auto-Thread, Counting, Booster, Voice Time) */}
+      {tab === 'suite' && (
+        <CommunitySuitePanel token={token} botStatus={botStatus} onUnauthorized={onUnauthorized} />
+      )}
+
+      {/* TAB 6C: SERVER TOOLS (Ghost Ping, Auto-Role, Goodbye, Invites, Auto-React, Embed Builder, Staff Notes) */}
+      {tab === 'tools' && (
+        <ServerToolsPanel token={token} botStatus={botStatus} onUnauthorized={onUnauthorized} />
+      )}
+
+      {/* TAB 7: ANTI-SPAM, ANTI-LINK & RAID PROTECTION */}
       {tab === 'shield' && (
         <div className="space-y-5">
           {/* Anti-Spam */}

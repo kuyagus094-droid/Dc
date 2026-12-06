@@ -305,3 +305,93 @@ export interface StrangerStats {
   totalMessages: number;
 }
 
+export interface ConfessionConfig {
+  enabled: boolean;
+  channel_id: string;
+  require_approval: boolean;
+  mod_channel_id: string;
+  filter_profanity: boolean;
+  counter: number;
+}
+
+export interface ConfessionItem {
+  id: string;
+  number: number;
+  guild_id: string;
+  channel_id: string;
+  message_id: string;
+  content: string;
+  status: 'pending' | 'approved' | 'rejected';
+  created_at: string;
+}
+
+export interface AfkUserItem {
+  guild_id: string;
+  user_id: string;
+  user_tag: string;
+  reason: string;
+  since_at: string;
+}
+
+export interface AutoResponderItem {
+  id: number;
+  guild_id: string;
+  trigger_text: string;
+  match_type: 'contains' | 'exact' | 'startswith';
+  response_text: string;
+  use_embed: boolean;
+  enabled: boolean;
+  hit_count: number;
+  created_at: string;
+}
+
+export interface VerifyConfig {
+  enabled: boolean;
+  role_id: string;
+  role_name: string;
+  channel_id: string;
+  require_captcha: boolean;
+  panel_title: string;
+  panel_description: string;
+  verified_count: number;
+}
+
+export interface SuggestionConfig {
+  enabled: boolean;
+  channel_id: string;
+  counter: number;
+}
+
+export interface SuggestionItem {
+  id: string;
+  number: number;
+  guild_id: string;
+  channel_id: string;
+  message_id: string;
+  author_tag: string;
+  content: string;
+  status: 'open' | 'approved' | 'denied' | 'implemented';
+  staff_note: string;
+  upvotes: number;
+  downvotes: number;
+  created_at: string;
+}
+
+export interface ReminderItem {
+  id: string;
+  guild_id: string;
+  channel_id: string;
+  user_id: string;
+  user_tag: string;
+  target_type: 'channel' | 'dm';
+  title: string;
+  message: string;
+  next_run_at: string;
+  interval_minutes: number;
+  enabled: boolean;
+  last_sent_at: string;
+  run_count: number;
+  created_at: string;
+}
+
+

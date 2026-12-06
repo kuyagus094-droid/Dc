@@ -83,8 +83,35 @@ const NAV_GROUPS: NavGroup[] = [
 
 const FLAT_NAV = NAV_GROUPS.flatMap((g) => g.items);
 
+const TOKEN_STORAGE_KEY = 'sacred_auth_token';
+const THEME_STORAGE_KEY = 'sacred_theme';
+const NAV_STORAGE_KEY = 'sacred_active_nav';
+
+function safeGetStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key);
+  } catch {
+    return null;
+  }
+}
+
+function safeSetStorage(key: string, value: string | null): void {
+  try {
+    if (value === null) {
+      window.localStorage.removeItem(key);
+    } else {
+      window.localStorage.setItem(key, value);
+    }
+  } catch {
+    // ignore storage quota/privacy mode errors
+  }
+}
+
 export default function App() {
-  const [dark, setDark] = useState(true);
+  const [dark, setDark] = useState(() => {
+    const saved = safeGetStorage(THEME_STORAGE_KEY);
+    return saved === null ? true : saved === 'dark';
+  });
   const [token, setToken] = useState<string | null>(null);
   const [authInfo, setAuthInfo] = useState<{
     checked: boolean;
@@ -92,7 +119,10 @@ export default function App() {
     envManaged: boolean;
   }>({ checked: false, setupRequired: false, envManaged: false });
 
-  const [activeNav, setActiveNav] = useState<NavSection>('dashboard');
+  const [activeNav, setActiveNav] = useState<NavSection>(() => {
+    const saved = safeGetStorage(NAV_STORAGE_KEY) as NavSection | null;
+    return saved && FLAT_NAV.some((item) => item.id === saved) ? saved : 'dashboard';
+  });
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   const [searchQuery, setSearchQuery] = useState('');
@@ -115,7 +145,12 @@ export default function App() {
     } else {
       root.classList.remove('dark');
     }
+    safeSetStorage(THEME_STORAGE_KEY, dark ? 'dark' : 'light');
   }, [dark]);
+
+  useEffect(() => {
+    safeSetStorage(NAV_STORAGE_KEY, activeNav);
+  }, [activeNav]);
 
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
@@ -142,8 +177,17 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    apiRequest<{ setupRequired: boolean; envManaged: boolean; authenticated: boolean }>('/api/auth/status')
+    const savedToken = safeGetStorage(TOKEN_STORAGE_KEY);
+    apiRequest<{ setupRequired: boolean; envManaged: boolean; authenticated: boolean }>('/api/auth/status', {
+      token: savedToken || undefined,
+    })
       .then((res) => {
+        if (savedToken && res.authenticated) {
+          setToken(savedToken);
+        } else if (savedToken && !res.authenticated) {
+          safeSetStorage(TOKEN_STORAGE_KEY, null);
+          setToken(null);
+        }
         setAuthInfo({
           checked: true,
           setupRequired: res.setupRequired,
@@ -156,6 +200,7 @@ export default function App() {
   }, []);
 
   const handleUnauthorized = () => {
+    safeSetStorage(TOKEN_STORAGE_KEY, null);
     setToken(null);
     setSocket((prev) => {
       prev?.disconnect();
@@ -273,6 +318,7 @@ export default function App() {
         dark={dark}
         onToggleTheme={() => setDark((d) => !d)}
         onAuthenticated={(newToken) => {
+          safeSetStorage(TOKEN_STORAGE_KEY, newToken);
           setAuthInfo((prev) => ({ ...prev, setupRequired: false }));
           setToken(newToken);
         }}

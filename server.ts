@@ -21,11 +21,16 @@ import { botRuntime } from './src/server/bot/client.ts';
 import { startGiveawayScheduler } from './src/server/services/communityService.ts';
 import moderationRoutes from './src/server/routes/moderation.ts';
 import communityRoutes from './src/server/routes/community.ts';
+import extrasRoutes from './src/server/routes/extras.ts';
+import suiteRoutes from './src/server/routes/suite.ts';
+import toolsRoutes from './src/server/routes/tools.ts';
+import { startExtrasScheduler } from './src/server/services/extrasService.ts';
 
 async function bootstrap() {
   await initializeDatabase();
   await loadCommands();
   startGiveawayScheduler(() => botRuntime.client);
+  startExtrasScheduler(() => botRuntime.client);
 
   const app = express();
   app.set('trust proxy', 1);
@@ -64,6 +69,9 @@ async function bootstrap() {
   app.use('/api/logs', apiLimiter, logRoutes);
   app.use('/api/moderation', apiLimiter, moderationRoutes);
   app.use('/api/community', apiLimiter, communityRoutes);
+  app.use('/api/extras', apiLimiter, extrasRoutes);
+  app.use('/api/suite', apiLimiter, suiteRoutes);
+  app.use('/api/tools', apiLimiter, toolsRoutes);
 
   app.get('/api/health', (_req, res) => {
     res.json({ ok: true, service: 'sacred-discord-ai-platform' });

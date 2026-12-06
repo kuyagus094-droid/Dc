@@ -18,6 +18,12 @@ export default {
         { name: 'Post Interactive Panel (Admin)', value: 'panel' },
       ],
     },
+    {
+      name: 'channel',
+      description: 'Target channel when posting the Stranger Chat panel (Admin)',
+      type: 'channel',
+      required: false,
+    },
   ],
   async execute(ctx) {
     if (!ctx.stranger) {
@@ -40,6 +46,18 @@ export default {
       }
       if (!ctx.isAdmin && !ctx.hasManageGuild) {
         await ctx.reply('Only server admins can post the Stranger Chat panel.');
+        return;
+      }
+      const pickedCh =
+        ctx.interaction?.options?.getChannel('channel') ||
+        ctx.message?.mentions?.channels?.first() ||
+        null;
+      if (pickedCh && pickedCh.id !== ctx.channelId && 'send' in pickedCh) {
+        await pickedCh.send(ctx.stranger.buildPanelPayload());
+        await ctx.reply({
+          content: `✅ Posted the Anonymous Stranger Chat panel in <#${pickedCh.id}>.`,
+          ephemeral: ctx.isInteraction,
+        });
         return;
       }
       await ctx.reply(ctx.stranger.buildPanelPayload());
